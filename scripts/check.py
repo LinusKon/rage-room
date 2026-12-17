@@ -159,9 +159,10 @@ def smoke(root, screenshot):
     with PreviewServer(('127.0.0.1', 0), lambda *args: Handler(*args, directory=root)) as server, sync_playwright() as pw:
         threading.Thread(target=server.serve_forever, daemon=True).start()
         url = f'http://127.0.0.1:{server.server_port}/{SLUG}/'
+        software_gl = sys.platform == 'linux' and os.environ.get('LIBGL_ALWAYS_SOFTWARE') == '1'
         if sys.platform == 'darwin':
             browser = pw.chromium.launch(channel='chromium', args=['--use-angle=metal', '--enable-gpu'])
-        elif sys.platform == 'linux' and os.environ.get('LIBGL_ALWAYS_SOFTWARE') == '1':
+        elif software_gl:
             # Xvfb + Mesa uses llvmpipe rather than the headless shell's
             # SwiftShader. Keep the full game resolution, materials and shadows.
             browser = pw.chromium.launch(headless=False, args=['--enable-gpu', '--use-angle=gl', '--ignore-gpu-blocklist'])
@@ -232,6 +233,10 @@ def smoke(root, screenshot):
                     f'Failed to start: {errors[:5]}')
             now = datetime.fromtimestamp(page.evaluate('Date.now()') / 1000, timezone.utc)
             page.clock.pause_at(now + timedelta(seconds=5))
+            if software_gl:
+                # The stepped frames can queue behind Mesa's software renderer.
+                # Keep real clicks and wait for the compositor's stability check.
+                page.set_default_timeout(120_000)
             exercise_room(page, screenshot)
             renderer = page.evaluate('''() => {
                 const gl = document.querySelector('figure canvas').getContext('webgl2');
