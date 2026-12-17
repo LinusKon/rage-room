@@ -1,0 +1,26 @@
+{
+  "name": "rage-room",
+  "version": "0.2.4",
+  "description": "A first-person destruction sandbox for the browser.",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "repository": "github:LinusKon/rage-room",
+  "homepage": "https://linuskon.github.io/rage-room/",
+  "engines": { "node": ">=24" },
+  "scripts": {
+    "assets": "python3 scripts/assets.py",
+    "dev": "vite --host 127.0.0.1",
+    "build": "vite build",
+    "preview": "vite preview --host 127.0.0.1",
+    "test": "node --test tests/*.test.mjs",
+    "cloth": "zig cc -target wasm32-freestanding -O3 -ffp-contract=off -mbulk-memory -nostdlib -Wl,--no-entry -Wl,--export=__heap_base -Wl,--export-memory -Wl,--strip-all -Wl,-z,stack-size=8192 src/textiles/cloth.c -o src/textiles/cloth.wasm"
+  },
+  "dependencies": {
+    "@dimforge/rapier3d-compat": "0.21.0",
+    "three": "0.170.0"
+  },
+  "devDependencies": {
+    "vite": "6.4.6"
+  }
+}

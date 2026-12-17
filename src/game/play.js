@@ -1,0 +1,759 @@
+import * as T from 'three';
+import { createMarks } from '../materials/spuren.js';
+import { debris } from '../physics/debris.js';
+import { instrumentHit } from '../physics/instruments.js';
+import { timberContact } from '../physics/timber.js';
+import { seamAt } from '../textiles/textiles.js';
+import { plasterContact } from '../physics/plaster.js';
+import { masonryContact } from '../physics/masonry.js';
+import { chairContact } from '../physics/furnishings.js';
+import { createSwing } from '../render/swing.js';
+import { createToolWheel } from './tool-wheel.js';
+import { spraySample, deposit } from '../materials/spray.js';
+import { motorThreshold } from '../physics/tool-contact.js';
+import { buildRoom } from './room.js';
+import { contactLighting } from '../render/contact.js';
+import { apartmentSight } from '../render/sight.js';
+import { wetFilm } from '../materials/wet.js';
+import { crackMaterial } from '../physics/panes.js';
+import { createStructure, stageKey } from '../physics/structure.js';
+import { createPicker } from './picking.js';
+import { controls } from './controls.js';
+
+const W = 1600,
+  H = 1000;
+const el = (s) => document.querySelector(s);
+const seed = (x, y, n) => ((x + W * y) * 31337 + 1099 * n) >>> 0;
+// Linking GLSL doesn't create the native pipeline for the multisampled
+// room. The cube probe uses a different attachment format. Draw one small
+// representative per program into a matching pixel before handing over.
+async function primeSurfaces(renderer, scene, camera, variants, frame) {
+  const sample = new T.Scene(),
+    programs = new Map();
+  sample.environment = scene.environment;
+  sample.matrixWorldAutoUpdate = false;
+  scene.traverseVisible((o) => {
+    if (o.isLight) sample.children.push(o);
+  });
+  for (const mesh of variants.children) {
+    const program = renderer.properties.get(mesh.material).currentProgram;
+    const prev = programs.get(program);
+    if (!prev || mesh.geometry.attributes.position.count < prev.geometry.attributes.position.count)
+      programs.set(program, mesh);
+  }
+  const empty = [];
+  for (const source of programs.values()) {
+    // The chip shaders read instanceMatrix and instanceColor. Borrow their
+    // existing buffers, including the first slot of each empty pool.
+    if (source.isInstancedMesh) {
+      if (!source.count) {
+        empty.push(source);
+        source.count = 1;
+      }
+      sample.children.push(source);
+    } else {
+      const mesh = new T.Mesh(source.geometry, source.material);
+      mesh.frustumCulled = false;
+      sample.add(mesh);
+    }
+  }
+  const pixel = new T.WebGLRenderTarget(1, 1, {
+    colorSpace: frame.texture.colorSpace,
+    samples: frame.samples,
+    depthTexture: new T.DepthTexture(1, 1, frame.depthTexture.type),
+  });
+  try {
+    renderer.setRenderTarget(pixel);
+    try {
+      renderer.render(sample, camera);
+    } finally {
+      for (const mesh of empty) mesh.count = 0;
+    }
+    await renderer.readRenderTargetPixelsAsync(pixel, 0, 0, 1, 1, new Uint8Array(4));
+  } finally {
+    renderer.setRenderTarget(null);
+    pixel.dispose();
+  }
+}
+
+export async function play(data, { qa, audio, pause }) {
+  const canvas = el('figure canvas'),
+    stage = el('figure');
+  const mode = 'walk';
+  const running = () => pause.state === 'running';
+  const { atlas, recipe, regions } = data;
+  const renderer = new T.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
+  const width = W,
+    height = H;
+  renderer.setSize(width, height, false);
+  renderer.shadowMap.type = T.PCFSoftShadowMap;
+  renderer.shadowMap.autoUpdate = false;
+  const scene = new T.Scene();
+  scene.background = new T.Color(0x292e30);
+  data.room.studio?.prepare?.(renderer, scene);
+  const camera = new T.PerspectiveCamera(
+    T.MathUtils.radToDeg(2 * Math.atan((H * 0.5) / data.canonical.focal)),
+    W / H,
+    0.022,
+    data.room.studio?.continuous ? 4000 : 30,
+  );
+  const contact = contactLighting(renderer, camera, width, height, data.room.studio?.continuous);
+  const marks = createMarks(W, H, atlas, recipe.parts),
+    swing = createSwing(data.room.studio?.view, scene);
+  const room = buildRoom({ ...data, scene, marks }),
+    chips = await debris(scene, room.box, room.rear, room.optics, room.windows);
+  const structure = createStructure(scene, room, chips, audio, camera),
+    drapes = room.textiles?.drapes;
+  const hand = new T.Vector3();
+  const picker = createPicker(room, camera, regions);
+  const equipment = !!data.room.studio?.continuous && !!data.room.studio.view;
+  const walls = equipment ? room.parts.filter((p) => p?.role === 'wall') : [];
+  const sight = equipment ? apartmentSight(room.parts, data.room.studio.model, room.scenery) : null;
+  let tool = 'axe',
+    held = null,
+    wheel;
+  const continuous = () => tool === 'spray' || tool === 'saw' || tool === 'drill';
+  const hits = [],
+    history = [],
+    stages = new Map();
+  // Build Rapier's spatial index while every apartment collider is still
+  // fixed. Otherwise the first strike pays for all 3,000+ inserts at once.
+  if (equipment) chips.world.step();
+  const empty = snapshot();
+  function snapshot() {
+    return { physics: structure.snapshot(), cloth: drapes?.snapshot(), count: hits.length };
+  }
+  function remember() {
+    if (history.length >= 16) history.shift();
+    history.push(snapshot());
+  }
+  let dirty = true,
+    clock = 0,
+    carry = 0,
+    last = 0,
+    mostRecent = -10;
+  let current = null,
+    queued = null,
+    powerCut = -1,
+    lostLight = 0,
+    nextSlide = 0,
+    pushes = 0,
+    raf = 0,
+    frozen = 0;
+  let sprayUntil = 0;
+
+  function update() {
+    el('#undo').disabled = !history.length;
+    dirty = true;
+  }
+  function release() {
+    if (!held) return;
+    // Render the closing valve and the last mist without waking the room.
+    if (tool === 'spray') sprayUntil = poseTime + 0.2;
+    held = null;
+    swing.setActive(false);
+    audio.motor(null);
+    dirty = true;
+  }
+  function stop() {
+    release();
+    current = queued = null;
+    room.pulse();
+    audio.stop();
+    dirty = true;
+  }
+  function restore(state) {
+    stop();
+    structure.restore(state.physics);
+    room.clearMarks();
+    stages.clear();
+    hits.length = state.count;
+    for (const h of hits) {
+      if (h.paint) {
+        for (const sample of h.paint) marks.spray.raster(sample, walls);
+        continue;
+      }
+      if (h.back) {
+        room.mark(h.back);
+        stages.set(h.back.key, h.back.stage);
+      }
+      if (h.kind !== 'unknown') room.mark(h);
+      if (!h.rehit && !h.scoring) stages.set(h.key, h.stage);
+    }
+    drapes?.restore(state.cloth);
+    room.setLight(structure.lightLevel);
+    powerCut = -1;
+    room.setMode(mode);
+    input.halt();
+    input.unstick();
+    nextSlide = 0;
+    renderer.shadowMap.needsUpdate = true;
+    mostRecent = clock;
+    update();
+  }
+  // Draw the frozen room once, so Undo in the pause menu shows its result behind the glass.
+  function still() {
+    structure.draw(clock);
+    room.tick(clock);
+    render(Infinity);
+  }
+  el('#undo').onclick = () => {
+    const state = history.pop();
+    if (!state) return;
+    restore(state);
+    if (!running()) still();
+  };
+  // Restart is always possible: it also brings a player who only walked back to the start.
+  el('#clear').disabled = false;
+  el('#clear').onclick = () => {
+    hits.length = history.length = pushes = 0;
+    restore(empty);
+    input.reset();
+    swing.reset();
+    pause?.resume(true);
+  };
+  // Pressure pulses share one undo point with the whole pass, even across
+  // successive parts. A miss never spends one of the sixteen undo slots.
+  function checkpoint() {
+    if (held?.saved) return;
+    remember();
+    if (held) held.saved = true;
+  }
+  function strike(hit) {
+    if (!hit || hit.far) return;
+    const target = room.parts[hit.piece];
+    hit.tool = tool;
+    hit.pressure = held?.pressure ?? 1;
+    if (held) {
+      hit.inward = hit.point.clone().sub(camera.position).normalize();
+      if (hit.localNormal && !hit.weave && hit.shard !== -1) {
+        const saw = tool === 'saw',
+          n = hit.localNormal;
+        let angle = 0;
+        if (saw) {
+          const mesh = target.shards?.[hit.shard]?.mesh ?? target.mesh;
+          const normal = n.clone().transformDirection(mesh.matrixWorld);
+          const dir = new T.Vector3().setFromMatrixColumn(camera.matrixWorld, 1).projectOnPlane(normal);
+          if (dir.lengthSq() < 0.001) dir.setFromMatrixColumn(camera.matrixWorld, 0).projectOnPlane(normal);
+          hit.kerf = dir.normalize();
+          const local = dir.clone().transformDirection(mesh.matrixWorld.clone().invert());
+          const t = new T.Vector3()
+            .crossVectors(n, Math.abs(n.y) > 0.91 ? new T.Vector3(1, 0, 0) : new T.Vector3(0, 1, 0))
+            .normalize();
+          angle = Math.atan2(local.dot(new T.Vector3().crossVectors(n, t)), local.dot(t));
+        }
+        hit.cut = {
+          angle,
+          radius: saw
+            ? 0.048 + 0.033 * Math.min(4, hit.pressure)
+            : 0.009 + 0.0025 * Math.min(4, hit.pressure),
+        };
+      }
+    }
+    // Each pass spends only one joint stage, at breakthrough. Before that
+    // the bit leaves a surface mark, not a hammer blow or an electrical fault.
+    const scoring = held && hit.pressure < held.threshold;
+    if (scoring && !hit.cut) return;
+    checkpoint();
+    if (scoring) {
+      hit.stage = 1;
+      hit.scoring = true;
+      hit.seed = seed(hit.x, hit.y, hits.length);
+      hit.electric = false;
+      hit.variant = 0;
+      hit.nx = -hit.inward.x;
+      hit.nz = -hit.inward.z;
+      structure.strike(hit);
+      room.mark(hit, clock);
+      chips.emit(hit, clock);
+      audio.impact(hit, true);
+      hits.push(hit);
+      mostRecent = clock;
+      update();
+      return;
+    }
+    if (hit.weave) hit.seam = seamAt(hit, hits);
+    if (target.apartment && target.role === 'wall' && !target.loose && !hit.cut)
+      hit.plaster = plasterContact(target, hit, hits);
+    if (target.plumbing && !target.loose) hit.plumbing = true;
+    instrumentHit(target, hit);
+    hit.seed = seed(hit.x, hit.y, hits.length);
+    if (hit.kind === 'wood') {
+      hit.timber = timberContact(target, hit, hits);
+      const size = target.shards?.[hit.shard]?.size ?? target.size;
+      hit.woodSpan = Math.max(size.x, size.y, size.z);
+      hit.woodDepth = Math.min(size.x, size.y, size.z);
+    }
+    if (target.study && !target.loose) masonryContact(target, hit, hits);
+    hit.key = stageKey(hit);
+    hit.rehit = target.loose && !hit.weave;
+    if (hit.cut && hit.role === 'wall' && !hit.masonry) {
+      // A series of shallow bores cannot accumulate as blows to an entire partition.
+      const { x, y, z } = hit.localPoint;
+      hit.key = `${hit.tool}:${hit.piece}:${Math.round(x * 32)}:${Math.round(y * 32)}:${Math.round(z * 32)}`;
+    }
+    hit.stage = (stages.get(hit.key) || 0) + 1;
+    if (!hit.rehit) stages.set(hit.key, hit.stage);
+    hit.electric = false;
+    if (!hit.study || (!held && tool !== 'pry')) room.devices?.contact(hit);
+    const dx = camera.position.x - hit.point.x,
+      dz = camera.position.z - hit.point.z;
+    const distance = Math.hypot(dx, dz);
+    hit.nx = distance ? dx / distance : 0;
+    hit.nz = distance ? dz / distance : 1;
+    const before = structure.lightLevel;
+    hit.variant = current?.variant ?? 0;
+    structure.strike(hit);
+    const back = !held && target.apartment && chairContact(room, hit, camera.position);
+    if (back) {
+      hit.back = back;
+      back.key = stageKey(back);
+      back.stage = (stages.get(back.key) || 0) + 1;
+      stages.set(back.key, back.stage);
+      back.tool = tool;
+      structure.strike(back);
+      room.mark(back, clock);
+      chips.emit(back, clock);
+      renderer.shadowMap.needsUpdate = true;
+    }
+    if (!held) {
+      swing.impact(hit);
+      input.impact(hit.variant);
+    }
+    if (before > structure.lightLevel) {
+      powerCut = clock;
+      lostLight = before - structure.lightLevel;
+    }
+    if (hit.broken || hit.plaster || hit.kind === 'metal' || hit.kind === 'wood')
+      renderer.shadowMap.needsUpdate = true;
+    if (hit.kind !== 'unknown') {
+      if (!hit.rehit && (hit.filling || (hit.kind === 'metal' && !hit.broken)))
+        hit.inward = hit.point.clone().sub(camera.position).normalize();
+      room.mark(hit, clock);
+      if (hit.wetRag) structure.squeeze(target, hit);
+      chips.emit(hit, clock);
+    }
+    if (hit.paper && hit.kind !== 'paper')
+      chips.emit({ ...hit, kind: 'paper', electric: false, seed: hit.seed + 101, scatter: 12 }, clock);
+    if (hit.paper && hit.kind === 'paper')
+      chips.emit({ ...hit, kind: 'plastic', electric: false, seed: hit.seed + 23, scatter: 5 }, clock);
+    audio.impact(hit, target.apartment);
+    hits.push(hit);
+    mostRecent = clock;
+    room.pulse(hit, clock);
+    if (!held || hit.broken) input.unstick();
+    update();
+  }
+  function sustain(dt) {
+    dirty = true;
+    held.elapsed += dt;
+    const painting = tool === 'spray';
+    if (painting ? held.elapsed < 1 / 60 : held.elapsed < 0) return;
+    const hit = picker.at(0.5, 0.5, mode);
+    const exposure = held.elapsed;
+    held.elapsed = painting ? 0 : Math.min(0, held.elapsed - (tool === 'saw' ? 0.22 : 0.165));
+    if (!hit || hit.far) {
+      held.last = null;
+      held.sample = null;
+      swing.contactLoad(0);
+      audio.motor(tool, false);
+      return;
+    }
+    if (tool === 'spray') {
+      const prev = held.sample;
+      const range = camera.position.distanceTo(hit.point);
+      swing.contactLoad(range);
+      const sample = spraySample(hit, range, prev, exposure);
+      held.sample = sample;
+      if (!sample) return;
+      if (!held.stroke) {
+        checkpoint();
+        held.stroke = { ...hit, tool, paint: [], effect: 'Fresh paint', broken: 0 };
+        hits.push(held.stroke);
+        update();
+      }
+      const path = held.stroke.paint,
+        first = path.length;
+      deposit(sample, prev, held, exposure);
+      for (let i = first; i < path.length; i++) marks.spray.raster(path[i], walls);
+      return;
+    }
+    const threshold = motorThreshold(tool, room.parts[hit.piece].kind);
+    audio.motor(tool, threshold !== Infinity);
+    if (threshold === Infinity) {
+      held.last = null;
+      swing.contactLoad(0);
+      return;
+    }
+    const last = held.last;
+    const same =
+      last &&
+      hit.piece === last.piece &&
+      hit.shard === last.shard &&
+      hit.point.distanceToSquared(last.point) < (tool === 'saw' ? 0.12 : 0.024) ** 2;
+    if (!same) {
+      held.last = hit;
+      held.threshold = threshold;
+      held.pressure = 0;
+    }
+    if (held.pressure >= threshold) return;
+    held.pressure++;
+    strike(hit);
+    swing.contactLoad(0.4 + (0.6 * held.pressure) / threshold, !!hit.broken);
+  }
+  function begin(aim, at = performance.now()) {
+    if (drapes?.held || held || wheel?.open) return;
+    if (continuous()) {
+      held = { elapsed: tool === 'spray' ? 1 / 60 : 0, pressure: 0, saved: false };
+      swing.setActive(true);
+      audio.motor(tool, false);
+      sustain(0);
+      return;
+    }
+    if (current) {
+      queued = aim;
+      return;
+    }
+    const { u, v } = aim;
+    const variant = swing.start(u, v);
+    audio.swing(u * 2 - 1, variant, tool, swing.contact);
+    current = { at, u, v, variant, landed: false };
+    stage.classList.remove('aiming');
+    dirty = true;
+  }
+  function move(pos, dx, dz, radius) {
+    if (!structure.count && !structure.free && !chips.size) return;
+    const handle = chips.sweep(pos, dx, dz, radius);
+    if (handle === undefined) return;
+    mostRecent = clock;
+    pushes++;
+    if (clock < nextSlide) return;
+    const kind = chips.kindOf(handle) ?? structure.kindOf(handle);
+    audio.shuffle(kind);
+    nextSlide = clock + 0.2;
+  }
+  if (room.landing)
+    room.landing.beforeUse = () => {
+      if (current || held || drapes?.held) return false;
+      remember();
+      mostRecent = clock;
+      audio.shuffle('wood');
+      update();
+    };
+  function grab() {
+    if (current || held || drapes.held) return;
+    const hit = picker.at(0.5, 0.5, mode);
+    if (!hit?.weave) return;
+    const p = room.parts[hit.piece];
+    if (!p.drape || p.role === 'fringe') return;
+    remember();
+    drapes.grab(p, hit);
+    dirty = true;
+    update();
+  }
+  const input = controls({
+    canvas,
+    room,
+    camera,
+    move,
+    footstep: audio.footstep,
+    unlock: () => audio.unlock(),
+    live: () => running() && !wheel?.open,
+    continuous,
+    release,
+    grab: drapes && grab,
+    shoot: (u, v) => begin({ u, v }),
+    change: () => {
+      dirty = true;
+    },
+  });
+  const clothHelp = el('#cloth-help');
+  if (clothHelp) clothHelp.hidden = !drapes;
+  if (equipment) {
+    for (const tip of document.querySelectorAll('#tool-help,#touch-tool-help')) tip.hidden = false;
+    wheel = createToolWheel({
+      stage,
+      canvas,
+      enabled: running,
+      openChange(open) {
+        if (open) {
+          input.halt();
+          current = queued = null;
+          swing.reset();
+        }
+        dirty = true;
+      },
+      select(id) {
+        release();
+        current = queued = null;
+        tool = id;
+        swing.setTool(tool, poseTime);
+        dirty = true;
+      },
+    });
+  }
+  stop();
+  input.reset();
+  room.setMode(mode);
+  renderer.shadowMap.enabled = room.shell.visible;
+  renderer.shadowMap.needsUpdate = true;
+  stage.classList.add('walking');
+  update();
+  if (qa)
+    window.__rage = (u, v) =>
+      u !== undefined
+        ? picker.at(u, v, mode)
+        : {
+            mode,
+            view: camera.position.toArray(),
+            look: camera.getWorldDirection(new T.Vector3()).toArray(),
+            state: pause.state,
+            paused: pause.state === 'paused',
+            feet: input.feet.toArray(),
+            steps: input.gait.steps,
+            pushes,
+            variant: current?.variant,
+            tool,
+            wheel: !!wheel?.open,
+            held: !!held,
+            undo: history.length,
+            hits: hits.map(
+              ({
+                id,
+                role,
+                bay,
+                piece,
+                kind,
+                effect,
+                broken,
+                stage,
+                electric,
+                variant,
+                instrument,
+                tool,
+                pressure,
+                paint,
+                study,
+              }) => ({
+                id,
+                role,
+                bay,
+                piece,
+                kind,
+                effect,
+                broken,
+                stage,
+                electric,
+                variant,
+                instrument,
+                tool,
+                pressure,
+                samples: paint?.length,
+                study,
+              }),
+            ),
+            phase: current ? (current.landed ? 'recovery' : 'swing') : 'ready',
+            lit: structure.lit,
+            power: room.power.value,
+            box: room.box,
+            rear: room.rear,
+            models: room.byId.size,
+            studio: !!data.room.studio,
+            parts: room.selected.length,
+            loose: structure.count,
+            chips: chips.size,
+            drapes: drapes?.metrics(),
+            ...structure.metrics(),
+          };
+
+  let poseTime = 0,
+    lastPose = 0,
+    nextReticle = 0,
+    reticlePending = false;
+  const showArm = () => !drapes?.held;
+  const poseArm = (age) => swing.pose(age, 0.49 + 0.51 * room.power.value, input.gait, camera, poseTime);
+  function render(age) {
+    if (room.windows.length) audio.courtyard(room.windows, camera.position);
+    const lit = room.shell.visible;
+    if (lit) {
+      // A restored rug has new geometry. Resolve its bounds before lighting,
+      // without rebuilding the coarse light field for every moving thread.
+      const relight = renderer.shadowMap.needsUpdate;
+      if (room.textiles?.tick(clock)) renderer.shadowMap.needsUpdate = true;
+      if (relight) data.room.studio?.updateLight?.(room.selected);
+      sight?.prepare(camera);
+      data.room.studio?.reflect?.(renderer, scene, camera, room.parts, sight);
+      renderer.setRenderTarget(contact.frame);
+    }
+    // Keep the vapour in the depth-tested room pass, out of the mirror,
+    // shadow and hand passes. Only the hand and can clear scene depth.
+    const arm = showArm(),
+      mist = arm && poseArm(age);
+    if (mist) scene.add(mist);
+    if (lit) sight?.cull(renderer.shadowMap.needsUpdate);
+    renderer.render(scene, camera);
+    sight?.restore();
+    if (mist) scene.remove(mist);
+    if (lit) contact.finish();
+    if (arm) swing.draw(renderer);
+  }
+  function wake() {
+    if (!raf && running()) raf = requestAnimationFrame(frame);
+  }
+  function frame(at) {
+    raf = 0;
+    if (!running()) return;
+    const ms = last ? at - last : 0;
+    last = at;
+    const dt = Math.min(0.1, ms * 0.001);
+    if (wheel?.open) {
+      if (dirty) {
+        render(Infinity);
+        dirty = false;
+      }
+      wake();
+      return;
+    }
+    input.step(dt);
+    poseTime += dt;
+    let age = current ? Math.max(0, (at - current.at) * 0.001) : Infinity;
+    if (current || held) dirty = true;
+    const simulating = clock - mostRecent < 6 || structure.awake;
+    const fabric = drapes?.awake;
+    if (dirty || simulating || fabric || poseTime < sprayUntil) {
+      const before = structure.count;
+      carry += dt;
+      // Looking around a settled apartment doesn't move thousands of fixed
+      // colliders. A hit, a door, a grab or a foot nudging debris wakes it.
+      const advance = !equipment || simulating || chips.awake || !lastPose;
+      if (drapes?.held) camera.getWorldDirection(hand).multiplyScalar(0.91).add(camera.position);
+      while (carry >= 1 / 60) {
+        if (advance && structure.step(mode === 'walk' ? input : null, clock))
+          renderer.shadowMap.needsUpdate = true;
+        // Pulling a sheet wakes its fabric, not the entire rigid-body world.
+        // Still visit supports on every rigid step (doors, drawers, chairs).
+        if (advance || fabric) drapes?.step(hand);
+        carry -= 1 / 60;
+        clock += 1 / 60;
+      }
+      if (before !== structure.count) update();
+      // The elapsed interval ends at this frame's contact. Advance the
+      // old world first: a new shard must not fall during the backswing.
+      if (held) sustain(dt);
+      const contactNow = current && !current.landed && age >= swing.contact;
+      if (contactNow) {
+        current.landed = true;
+        strike(picker.at(current.u, current.v, mode));
+      }
+      if (current && age >= swing.recovery) {
+        current = null;
+        age = Infinity;
+        if (queued) {
+          const aim = queued;
+          queued = null;
+          begin(aim, at);
+          if (current) age = 0;
+        }
+      }
+      if (powerCut >= 0) {
+        const lapse = clock - powerCut;
+        const flicker =
+          lapse < 0.067 ? 0.06 : lapse < 0.115 ? 0.46 : Math.max(0, 0.46 - (lapse - 0.115) * 3.9);
+        room.setLight(structure.lightLevel + flicker * lostLight);
+        if (lapse > 0.24) powerCut = -1;
+      }
+      if (advance || contactNow || held) structure.draw(clock);
+      room.tick(clock);
+      render(age);
+      lastPose = at;
+      if (dirty || structure.awake) reticlePending = true;
+      dirty = false;
+    } else if (data.room.studio?.view && room.shell.visible && at - lastPose >= 1000 / 30 - 0.5) {
+      // Only the glove is breathing. Redisplay the cached colour and contact
+      // buffers; do not rerun physics, the room, the mirror or the shadow pass.
+      contact.resolve();
+      if (showArm()) {
+        poseArm(Infinity);
+        swing.draw(renderer);
+      }
+      lastPose = at;
+    }
+    // Sample the reticle, not tool contacts. Process the last movement even
+    // when the room has settled and only the glove is being redisplayed.
+    if (reticlePending && mode === 'walk' && !current && !held && !drapes?.held && at >= nextReticle) {
+      reticlePending = false;
+      nextReticle = at + (equipment ? 60 : 0);
+      const target = picker.at(0.5, 0.5, mode, true);
+      stage.classList.toggle('aiming', !!target?.id);
+    }
+    wake();
+  }
+  // Paused means no frame at all: no physics step, swing, debris or footstep. On resume, the swing in
+  // flight shifts by the duration of the pause, and the first frame has dt 0, so nothing jumps.
+  pause.listen((state) => {
+    if (state === 'running') {
+      const gap = frozen ? performance.now() - frozen : 0;
+      frozen = 0;
+      if (current) current.at += gap;
+      last = 0;
+      dirty = true;
+      wake();
+    } else if (!frozen) {
+      frozen = performance.now();
+      cancelAnimationFrame(raf);
+      raf = 0;
+      wheel?.cancel();
+      input.halt();
+    }
+  });
+  if (equipment) {
+    // Start the links in parallel before the probe's six views. Include the
+    // hidden bricks, boards and fragments that a first blow can uncover.
+    const variants = new T.Group(),
+      seen = new Set();
+    scene.traverse((mesh) => {
+      if (!mesh.isMesh || !mesh.material.isMeshStandardMaterial || seen.has(mesh.material)) return;
+      seen.add(mesh.material);
+      // Compiling a material does not upload its images. Prime those before
+      // control passes to the player, not on the first turn into the bathroom.
+      if (mesh.material.map) renderer.initTexture(mesh.material.map);
+      if (mesh.material.normalMap) renderer.initTexture(mesh.material.normalMap);
+      variants.children.push(mesh);
+    });
+    // The first spill and the first crack need a real draw too. Match the
+    // UV and vertex-colour streams, not just the linked shader sources.
+    const film = wetFilm(
+      { size: { x: 1, z: 1 }, power: { value: 1 } },
+      1,
+      1,
+      new Float32Array(16),
+      scene.environment,
+    );
+    const crack = new T.BufferGeometry();
+    const triangle = new T.Float32BufferAttribute([0, 0, 0, 1, 0, 0, 0, 1, 0], 3);
+    crack.setAttribute('position', triangle);
+    crack.setAttribute('color', triangle);
+    variants.add(film, new T.Mesh(crack, crackMaterial()));
+    room.devices.prime(variants, crack);
+    renderer.setRenderTarget(contact.frame);
+    try {
+      await renderer.compileAsync(variants, camera, scene);
+      // In r170 compileAsync waits for the link, but reflection and the
+      // synchronous driver log check run only at first uniform access.
+      for (const program of renderer.info.programs) program.getUniforms();
+    } finally {
+      renderer.setRenderTarget(null);
+    }
+    render(Infinity);
+    film.material.uniforms.roomProbe.value = scene.environment;
+    try {
+      await primeSurfaces(renderer, scene, camera, variants, contact.frame);
+    } finally {
+      film.material.uniforms.film.value.dispose();
+      film.geometry.dispose();
+      crack.dispose();
+    }
+  } else render(Infinity);
+  el('#start').textContent = '';
+  wake();
+}

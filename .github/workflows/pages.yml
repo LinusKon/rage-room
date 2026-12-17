@@ -1,0 +1,93 @@
+name: Rage Room Pages
+run-name: ${{ inputs.publish && 'Publish' || 'Check' }} Rage Room · ${{ github.ref_name }}
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish the tested game to GitHub Pages (main at the release tag only)
+        type: boolean
+        default: false
+        required: true
+
+permissions: {}
+
+jobs:
+  check:
+    name: Test, build and play the apartment in Chromium
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24.22.3'
+          package-manager-cache: false
+      - name: Require the release tag on main
+        if: github.event_name == 'workflow_dispatch' && inputs.publish
+        run: |
+          tag="v$(node -p 'require("./package.json").version')"
+          if [[ "$GITHUB_REF" != refs/heads/main || ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ || "$(git rev-parse --verify --quiet "refs/tags/$tag^{commit}")" != "$GITHUB_SHA" ]]; then
+            echo '::error::Publish only from main at the version tag in package.json.'
+            exit 1
+          fi
+      - name: Download the apartment pack
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download apartment-v1 --repo LinusKon/rage-room --pattern apartment-v1.zip --dir "$RUNNER_TEMP"
+      - name: Install the locked dependencies and verify the pack
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm run assets -- "$RUNNER_TEMP/apartment-v1.zip"
+      - name: Run the game tests
+        run: npm test
+      - name: Build the static site
+        run: npm run build
+      - name: Set up Chromium and Mesa
+        run: |
+          python3.12 -m venv .venv
+          .venv/bin/pip install --only-binary=:all: --require-hashes -r /dev/stdin <<'WHEELS'
+          playwright==1.65.3 --hash=sha256:e1615b0858acfc20ca2b81bfdb74a0792a5e614889f296300d222446a55a77bf
+          greenlet==3.5.6 --hash=sha256:975736b002ed080d124cf81a79cb7e05cb26d6b3f5c7a7b651c0fcce70353aa1
+          WHEELS
+          .venv/bin/playwright install --with-deps chromium --no-shell
+          sudo apt-get install -y --no-install-recommends libgl1-mesa-dri xauth xvfb
+      - name: Verify the share card, assets and gameplay under the Pages path
+        env:
+          LIBGL_ALWAYS_SOFTWARE: '1'
+        run: xvfb-run -a -s '-screen 0 1600x1000x24' .venv/bin/python -u scripts/check.py
+      - name: Stage the exact files Chromium played
+        if: github.repository == 'LinusKon/rage-room' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.publish
+        uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        with:
+          path: dist
+          retention-days: 1
+
+  deploy:
+    name: Publish to GitHub Pages
+    needs: check
+    if: github.repository == 'LinusKon/rage-room' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    concurrency:
+      group: github-pages
+      cancel-in-progress: false
+    environment:
+      name: github-pages
+      url: ${{ steps.pages.outputs.page_url }}
+    steps:
+      - id: pages
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

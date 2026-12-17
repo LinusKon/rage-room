@@ -1,0 +1,216 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; media-src 'self' blob:; connect-src 'self' blob: data:; worker-src 'self' blob:; font-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'"
+    />
+    <link rel="canonical" href="https://linuskon.github.io/rage-room/" />
+    <meta property="og:type" content="website" />
+    <meta property="og:url" content="https://linuskon.github.io/rage-room/" />
+    <meta property="og:title" content="Rage Room" />
+    <meta
+      property="og:description"
+      content="Shatter the windows, tear up the floorboards and rewind the damage. Play free in your browser."
+    />
+    <meta property="og:site_name" content="Rage Room" />
+    <meta property="og:image:type" content="image/jpeg" />
+    <meta property="og:image" content="https://linuskon.github.io/rage-room/share.jpg" />
+    <meta
+      property="og:image:alt"
+      content="Rage Room: a notebook and wood splinters fly as a desk breaks apart in a sunlit bedroom."
+    />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="Rage Room" />
+    <meta
+      name="twitter:description"
+      content="Shatter the windows, tear up the floorboards and rewind the damage. Play free in your browser."
+    />
+    <meta name="twitter:image" content="https://linuskon.github.io/rage-room/share.jpg" />
+    <meta
+      name="twitter:image:alt"
+      content="Rage Room: a notebook and wood splinters fly as a desk breaks apart in a sunlit bedroom."
+    />
+
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="referrer" content="no-referrer" />
+    <meta name="color-scheme" content="dark" />
+    <meta
+      name="description"
+      content="Shatter the windows, tear up the floorboards and rewind the damage. Play free in your browser."
+    />
+    <title>Rage Room</title>
+    <link rel="icon" type="image/png" href="./src/icon.png" />
+    <link rel="stylesheet" href="./src/menu.css" />
+    <script type="module" src="./src/main.js"></script>
+  </head>
+  <body class="in-lobby">
+    <main id="game" class="game" hidden aria-label="Rage Room game">
+      <figure>
+        <canvas
+          width="1600"
+          height="1000"
+          tabindex="0"
+          aria-label="Playable room. Press Escape to pause."
+          aria-describedby="pause-keys"
+        ></canvas>
+      </figure>
+      <p id="start" role="status"></p>
+      <div id="move-pad" role="group" aria-label="Drag to move"><span></span></div>
+      <button
+        id="pause"
+        type="button"
+        class="glass"
+        aria-label="Pause"
+        aria-haspopup="dialog"
+        aria-controls="pause-menu"
+      >
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6.5v11M15 6.5v11" /></svg>
+      </button>
+      <dialog id="pause-menu" class="pause" aria-labelledby="pause-title">
+        <p id="world-name" class="pause-room">Room</p>
+        <h2 id="pause-title">Paused</h2>
+        <p id="pause-msg" class="pause-msg" role="alert" hidden></p>
+        <div class="pause-actions">
+          <button id="resume" type="button" class="primary">Resume</button>
+          <button id="undo" type="button" disabled title="Rewind the last action, up to 16">Undo</button>
+          <button id="clear" type="button" title="Rebuild the room and return to the start">Restart</button>
+          <button id="sound" type="button" aria-pressed="true">Sound on</button>
+          <button id="menu" type="button" title="Return to the start screen">Exit</button>
+        </div>
+        <div id="pause-keys" class="pause-keys">
+          <dl data-input="keys">
+            <dt>Move</dt>
+            <dd>W A S D</dd>
+            <dt>Look</dt>
+            <dd>Mouse or arrow keys</dd>
+            <dt>Hit</dt>
+            <dd>Click or Space</dd>
+            <dt>Pause</dt>
+            <dd>Esc</dd>
+          </dl>
+          <dl data-input="touch">
+            <dt>Move</dt>
+            <dd>Drag the left stick</dd>
+            <dt>Look</dt>
+            <dd>Drag the room</dd>
+            <dt>Hit</dt>
+            <dd>Tap the room</dd>
+            <dt>Pause</dt>
+            <dd>Top right</dd>
+          </dl>
+          <p data-input="keys">
+            Click to capture the mouse.<span id="tool-help" hidden>
+              Hold Q and aim to choose a tool, or press 1–6. Hold click or Space to saw, drill or spray
+              paint.</span
+            ><span id="cloth-help" hidden> Press E at the front door or hold E to pull fabric.</span>
+          </p>
+          <p data-input="touch">
+            Aim with the dot.<span id="touch-tool-help" hidden>
+              Tap the tool icon to switch. Hold and drag to saw, drill or spray paint.</span
+            >
+          </p>
+        </div>
+        <p class="pause-credits">Music created in collaboration with ElevenLabs.</p>
+      </dialog>
+    </main>
+
+    <div id="lobby" class="lobby apartment" role="main">
+      <div id="stage" aria-hidden="true">
+        <img alt="" fetchpriority="high" src="./content/apartment/thumb.webp" />
+        <div class="veil"></div>
+      </div>
+      <header class="top">
+        <svg class="mark" viewBox="0 0 32 32" aria-hidden="true">
+          <defs>
+            <clipPath id="mark-tile"><rect x="2" y="2" width="28" height="28" rx="7.5" /></clipPath>
+          </defs>
+          <g clip-path="url(#mark-tile)" fill="currentColor" stroke="none">
+            <path d="M2 2h13.4l-3.7 11.1 5.4 3.9L10.3 30H2Z" />
+            <path d="M18.6 2H30v16.4l-10.3-3.3-4.4-3.2Z" />
+            <path d="M30 21.6V30H13.7l6-11.7Z" />
+          </g>
+        </svg>
+        <button
+          id="menu-sound"
+          class="glass round"
+          type="button"
+          aria-label="Game sound"
+          aria-pressed="true"
+          title="Mute game sound"
+        >
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M11 5 5.5 9H2v6h3.5l5.5 4V5Z" />
+            <path class="waves" d="M15.2 8.4a5 5 0 0 1 0 7.2M18 5a9.3 9.3 0 0 1 0 14" />
+            <path class="muted" d="m15.5 9 6 6m-6 0 6-6" />
+          </svg>
+        </button>
+        <button
+          id="how-to"
+          class="glass round"
+          type="button"
+          aria-label="How to play and credits"
+          title="How to play"
+          aria-haspopup="dialog"
+        >
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <circle cx="12" cy="12" r="9" />
+            <path d="M9.15 9a2.88 2.88 0 1 1 4.07 2.64c-.94.48-1.22.95-1.22 1.79M12 16.6v.04" />
+          </svg>
+        </button>
+      </header>
+      <section class="title-block" aria-labelledby="room-name">
+        <h1 id="room-name">Rage Room</h1>
+        <button id="quick-play" class="primary" type="button">
+          <svg aria-hidden="true" viewBox="0 0 24 24">
+            <path
+              fill="currentColor"
+              stroke="none"
+              d="M5.9 4.9c0-1.5 1.2-2.1 2.5-1.4l12 7.1c1.1.7 1.1 2.1 0 2.8l-12 7c-1.3.8-2.5.2-2.5-1.4Z"
+            /></svg
+          >Play
+        </button>
+      </section>
+      <dialog id="help" aria-labelledby="help-title">
+        <div class="section-head">
+          <h2 id="help-title">How to play</h2>
+          <button class="glass round close" type="button" aria-label="Close">
+            <svg aria-hidden="true" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6" /></svg>
+          </button>
+        </div>
+        <dl class="keys">
+          <dt>Move</dt>
+          <dd>W A S D</dd>
+          <dt>Look</dt>
+          <dd>Mouse or arrow keys</dd>
+          <dt>Tools</dt>
+          <dd>Hold Q or press 1–6</dd>
+          <dt>Use tool</dt>
+          <dd>Click or Space</dd>
+          <dt>Open or close front door</dt>
+          <dd>E</dd>
+          <dt>Pull fabric</dt>
+          <dd>Hold E</dd>
+          <dt>Pause</dt>
+          <dd>Esc</dd>
+        </dl>
+        <p>
+          Hold Q, point to a tool and release. Hold click or Space to cut, drill or spray paint. Pause to undo
+          up to 16 actions.
+        </p>
+        <p>
+          On a touchscreen, use the left stick to move. Tap the tool icon to switch. Tap to hit or hold and
+          drag to paint.
+        </p>
+        <p>
+          <a href="./assets/licenses.txt" target="_blank" rel="noopener noreferrer"
+            >Audio credits and software licenses</a
+          >
+        </p>
+      </dialog>
+    </div>
+  </body>
+</html>

@@ -1,0 +1,218 @@
+/* Park the tool opposite Pause, clear of both thumbs and the sight line. */
+#tool-toggle {
+  position: absolute;
+  top: max(14px, env(safe-area-inset-top));
+  left: max(14px, env(safe-area-inset-left));
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 40px;
+  border-radius: 24px;
+  padding: 5px 15px 5px 8px;
+  background: linear-gradient(155deg, #ffffff1c, #ffffff05), #191512a6;
+  border-color: #ffffff45;
+  font-size: 14px;
+  font-weight: 550;
+  letter-spacing: -0.025em;
+  line-height: 1;
+  color: #fffaf3;
+  box-shadow:
+    inset 0 1px 1px #ffffff24,
+    0 3px 14px #0002;
+}
+#tool-toggle kbd {
+  display: grid;
+  place-items: center;
+  width: 25px;
+  height: 25px;
+  border-radius: 50%;
+  background: #fffcf1;
+  color: #231d18;
+  font: 600 13px/1 var(--mono, monospace);
+}
+#tool-toggle .tool-icon {
+  width: 23px;
+  height: 23px;
+  color: #ffd798;
+}
+#tool-toggle:hover,
+#tool-toggle:focus-visible {
+  background-color: #15100de0;
+  border-color: #ffffff9e;
+}
+@media (any-pointer: coarse), (hover: none) {
+  #tool-toggle {
+    min-height: 46px;
+    padding-left: 10px;
+  }
+}
+.game[data-state]:not([data-state='running']) #tool-toggle,
+.game figure:not(.walking) #tool-toggle,
+.choosing-tool #tool-toggle,
+.game figure.choosing-tool:after {
+  display: none;
+}
+.game figure.choosing-tool ~ :is(#move-pad, #pause) {
+  visibility: hidden;
+}
+
+#tool-wheel {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  display: grid;
+  place-items: center;
+  touch-action: none;
+  color: #f7f2e9;
+  background: radial-gradient(ellipse at center, #17100a08 22%, #120d0966);
+  --amber: #ffcb78;
+  --dial: min(480px, 90vmin);
+}
+@supports (height: 1dvh) {
+  #tool-wheel {
+    --dial: min(480px, 90vw, 90dvh);
+  }
+}
+#tool-wheel .tool-dial {
+  position: relative;
+  width: var(--dial);
+  aspect-ratio: 1;
+  border-radius: 50%;
+  background: linear-gradient(153deg, #493c338a, #100e0bae 75%), #1e181559;
+  box-shadow:
+    0 16px 62px #08040066,
+    inset 0 0 0 1px #ffffff2b;
+  -webkit-backdrop-filter: blur(18px) saturate(80%);
+  backdrop-filter: blur(18px) saturate(80%);
+  animation: tool-in 0.14s ease-out;
+}
+@keyframes tool-in {
+  from {
+    opacity: 0;
+    transform: scale(0.96);
+  }
+}
+#tool-options {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  outline: none;
+}
+#tool-options > svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  fill: currentColor;
+  stroke: none;
+}
+#tool-options [role='option'] {
+  cursor: pointer;
+}
+#tool-options .tool-slice {
+  fill: #08080759;
+  stroke: #fff5e638;
+  stroke-width: 1;
+}
+#tool-options .tool-rim {
+  fill: none;
+  stroke-width: 3;
+  stroke-linecap: round;
+}
+#tool-options text {
+  font: 600 16px var(--mono, monospace);
+  fill: currentColor;
+  opacity: 0.64;
+}
+#tool-options [aria-selected='true'] {
+  color: var(--amber);
+}
+#tool-needle {
+  fill: var(--amber);
+}
+#tool-options [aria-selected='true'] .tool-slice {
+  fill: url(#tool-gold);
+  stroke: #ffc369b3;
+  stroke-width: 1.5;
+}
+#tool-options [aria-selected='true'] .tool-rim {
+  stroke: currentColor;
+}
+#tool-options [aria-selected='true'] text {
+  opacity: 1;
+}
+#tool-toggle .tool-icon,
+#tool-options .tool-icon {
+  fill: currentColor;
+  stroke: none;
+  fill-rule: evenodd;
+}
+#tool-options :is(.tool-icon, text, .tool-rim),
+#tool-needle {
+  pointer-events: none;
+}
+#tool-wheel.relative,
+#tool-wheel.relative * {
+  cursor: none;
+}
+
+#tool-wheel .tool-hub {
+  position: absolute;
+  inset: 25%;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+  border: 1px solid #fff6df30;
+  border-radius: 50%;
+  background: linear-gradient(150deg, #261f19b5, #100e0cd4);
+  box-shadow:
+    inset 0 1px 1px #ffffff0d,
+    0 4px 15px #11090033;
+  white-space: nowrap;
+  font-size: calc(var(--dial) * 0.05);
+  line-height: 1.1;
+}
+#tool-hint {
+  font: 600 max(9px, 0.44em)/1.2 var(--mono, monospace);
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--amber);
+  margin: 0.85em 0 1.2em;
+}
+#tool-name {
+  font-size: 1.08em;
+  letter-spacing: -0.048em;
+  font-weight: 600;
+}
+#tool-effect {
+  font-size: max(11.5px, 0.64em);
+  color: #f0e8decc;
+  margin-top: 0.4em;
+  letter-spacing: -0.01em;
+}
+#tool-cancel {
+  position: relative;
+  margin-top: 0.8em;
+  padding: 0 1em;
+  min-height: max(32px, 2.6em);
+  border-radius: 24px;
+  font-size: max(12px, 0.55em);
+  font-weight: 500;
+  background: #fff1;
+  border: 1px solid #ffffff42;
+}
+#tool-cancel:after {
+  content: '';
+  position: absolute;
+  inset: -6px;
+}
+#tool-cancel:hover,
+#tool-cancel:focus-visible {
+  background: #ffffff23;
+  color: #fff;
+}
+@media (prefers-reduced-motion: reduce) {
+  #tool-wheel .tool-dial {
+    animation: none;
+  }
+}

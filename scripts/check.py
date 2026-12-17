@@ -1,0 +1,265 @@
+"""Validate the static site and play the apartment under its GitHub Pages path."""
+import gzip
+import json
+import math
+import os
+import re
+import sys
+import tempfile
+import threading
+from datetime import datetime, timedelta, timezone
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import urlsplit
+
+
+SLUG = 'rage-room'
+SITE = f'https://linuskon.github.io/{SLUG}/'
+TITLE = 'Rage Room'
+MAX_BYTES = 1_000_000_000
+
+
+def require(ok, reason):
+    if not ok:
+        raise ValueError(reason)
+
+
+def validate(site):
+    require(site.is_dir() and not site.is_symlink(), 'Run npm run build first')
+    sizes = {}
+    for path in site.rglob('*'):
+        require(not path.is_symlink(), 'No links allowed in the site')
+        if path.is_dir():
+            require(path == site / 'assets', 'Unexpected directory in build')
+            continue
+        require(path.is_file() and path.stat().st_size, 'Expected a nonempty regular file')
+        sizes[path.relative_to(site).as_posix()] = path.stat().st_size
+    total = sum(sizes.values())
+    require(total < MAX_BYTES, 'Site exceeds the 1 GB budget')
+    required = {'index.html', 'share.jpg', 'assets/licenses.txt'}
+    icons = [name for name in sizes if re.fullmatch(r'assets/icon-[\w-]{8}\.png', name, re.ASCII)]
+    require(len(icons) == 1, 'Missing or ambiguous favicon')
+    required.update(icons)
+    manifests = [name for name in sizes if re.fullmatch(r'assets/flat-[\w-]{8}\.json', name, re.ASCII)]
+    require(len(manifests) == 1, 'Missing or ambiguous apartment manifest')
+    required.update(manifests)
+    chunks = {}
+    manifest = json.loads((site / manifests[0]).read_bytes())
+    compressed = manifest.get('compression') == 'gzip'
+    for piece in manifest['pieces']:
+        filename = piece['file']
+        require(re.fullmatch(r'flat\d+\.bin', filename, re.ASCII), 'Unexpected apartment chunk')
+        end = piece['offset'] + piece['vertices'] * 32 + piece['indices'] * 4
+        chunks[filename] = max(chunks.get(filename, 0), end)
+    require(chunks, 'Empty apartment')
+    for filename, length in chunks.items():
+        stem = Path(filename).stem
+        matches = [name for name in sizes if re.fullmatch(rf'assets/{stem}-[\w-]{{8}}\.bin', name, re.ASCII)]
+        require(len(matches) == 1 and length <= 22_000_000, f'Invalid apartment chunk: {filename}')
+        size = sizes[matches[0]]
+        if compressed:
+            with gzip.open(site / matches[0], 'rb') as mesh:
+                size = len(mesh.read(length + 1))
+        require(size == length, f'Invalid apartment chunk length: {filename}')
+        required.update(matches)
+    require(required <= sizes.keys(), f'Missing files: {sorted(required - sizes.keys())}')
+    for name in sizes.keys() - required:
+        require(re.fullmatch(r'assets/[\w-]+-[\w-]{8}\.(?:js|css|webp|wav|mp3)', name, re.ASCII),
+                'Unexpected file outside the public build allowlist')
+    # Also catch lazy audio, scenery and chunk references that one playthrough cannot exercise.
+    for name in sizes:
+        if name.endswith(('.js', '.css', '.html')):
+            text = (site / name).read_text(encoding='utf-8')
+            require('sourceMappingURL=' not in text, 'Unexpected source map')
+            for asset in re.findall(r'''["'](?:\./)?(?:assets/)?([\w-]+-[\w-]{8}\.(?:js|css|webp|wav|mp3|jpg|png|bin|json))["']''', text, re.ASCII):
+                require('assets/' + asset in sizes, f'Missing linked asset: {asset}')
+    require(sizes['share.jpg'] < 5_000_000, 'X preview exceeds 5 MB')
+    print(f'{len(sizes)} files · {total:,} bytes · {TITLE}')
+
+
+class PreviewServer(ThreadingHTTPServer):
+    # Chromium opens parallel connections for the room textures and the whole Foley bank.
+    request_queue_size = 64
+
+
+class Handler(SimpleHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+
+def check_title(page):
+    require(page.title() == TITLE and page.locator('#room-name').inner_text().strip() == TITLE, 'Wrong game title')
+    require(page.locator('#quick-play').is_visible(), 'Play button missing')
+    require(not page.locator('video, #all-rooms, #rooms, #open-room, #room-file, #current-room, '
+                             '#prev-room, #next-room, [data-world], input[type=file]').count(),
+            'Unexpected intro, level selection or import')
+
+
+def exercise_room(page, screenshot=None):
+    state = page.evaluate('window.__rage()')
+    require(state['state'] == 'running' and state['mode'] == 'walk' and state['parts'] == 3206,
+            'The full apartment did not start')
+    require(page.title() == TITLE and page.locator('#world-name').text_content() == TITLE, 'Wrong room title')
+    if screenshot:
+        page.screenshot(path=screenshot / 'apartment.jpg')
+
+    # Use the picker only to find the angle of a reachable surface. All interactions are real inputs.
+    page.clock.fast_forward(100)
+    for _ in range(6):
+        page.keyboard.down('w')
+        for _ in range(3):
+            page.clock.fast_forward(100)
+        page.keyboard.up('w')
+        for _ in range(3):
+            page.clock.fast_forward(100)
+        aim = page.evaluate('''() => {
+            const {look, view} = __rage();
+            for (const v of [.5,.64,.8,.35,.92,.18]) {
+                for (const u of [.5,.35,.65,.2,.8,.08,.92]) {
+                    const hit = __rage(u, v);
+                    if (!hit?.point) continue;
+                    // A single ray grazing a silhouette can miss after converting the
+                    // angle to whole mouse pixels. Aim inside a reachable surface.
+                    if ([[.004,0],[-.004,0],[0,.006],[0,-.006]].some(
+                        ([dx,dy]) => __rage(u+dx,v+dy)?.id !== hit.id)) continue;
+                    const {x,y,z} = hit.point;
+                    const yaw = Math.atan2(x-view[0], view[2]-z) - Math.atan2(look[0], -look[2]);
+                    const pitch = Math.asin(look[1]) - Math.atan2(y-view[1], Math.hypot(x-view[0],z-view[2]));
+                    return [Math.atan2(Math.sin(yaw),Math.cos(yaw)), pitch];
+                }
+            }
+        }''')
+        if aim:
+            break
+    require(aim, 'Apartment: no target within reach')
+    require(math.dist(state['feet'], page.evaluate('__rage().feet')) > .02, 'Apartment: cannot walk')
+    page.mouse.move(640, 400)
+    page.mouse.down()
+    page.mouse.move(640 + round(aim[0] / .003), 400 + round(aim[1] / .003))
+    page.mouse.up()
+    page.keyboard.press('Space')
+    for _ in range(7):
+        page.clock.fast_forward(100)
+    after = page.evaluate('__rage()')
+    require(len(after['hits']) == 1 and after['hits'][0]['effect'], 'Apartment: missed interaction')
+    page.keyboard.press('Escape')
+    page.locator('#pause-menu[open]').wait_for()
+    page.locator('#undo').click()
+    restored = page.evaluate('__rage()')
+    require(not restored['hits'] and restored['loose'] == state['loose'] and page.locator('#undo').is_disabled(),
+            'Apartment: undo did not restore initial damage')
+    page.locator('#resume').click()
+    page.locator('#game[data-state="running"]').wait_for()
+    print(f'{TITLE}: {state["parts"]} parts, walk, hit, undo, resume OK', flush=True)
+    return state['parts']
+
+
+def smoke(root, screenshot):
+    from playwright.sync_api import sync_playwright
+    with PreviewServer(('127.0.0.1', 0), lambda *args: Handler(*args, directory=root)) as server, sync_playwright() as pw:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        url = f'http://127.0.0.1:{server.server_port}/{SLUG}/'
+        if sys.platform == 'darwin':
+            browser = pw.chromium.launch(channel='chromium', args=['--use-angle=metal', '--enable-gpu'])
+        elif sys.platform == 'linux' and os.environ.get('LIBGL_ALWAYS_SOFTWARE') == '1':
+            # Xvfb + Mesa uses llvmpipe rather than the headless shell's
+            # SwiftShader. Keep the full game resolution, materials and shadows.
+            browser = pw.chromium.launch(headless=False, args=['--enable-gpu', '--use-angle=gl', '--ignore-gpu-blocklist'])
+        else:
+            browser = pw.chromium.launch(args=['--enable-unsafe-swiftshader'])
+        try:
+            page = browser.new_page(viewport={'width': 1280, 'height': 800}, service_workers='block', accept_downloads=False)
+            errors = []
+            def local_only(route):
+                if route.request.url.startswith(url) and route.request.method == 'GET':
+                    route.continue_()
+                else:
+                    errors.append('unexpected request')
+                    route.abort()
+            page.context.route('**/*', local_only)
+            page.on('pageerror', lambda err: errors.append(str(err)))
+            # Three also reports shader failures without throwing.
+            page.on('console', lambda m: errors.append(m.text[:250]) if m.type == 'error' else None)
+            page.on('requestfailed', lambda r: errors.append(
+                f'{r.resource_type}: {urlsplit(r.url).path!r} ({r.failure!r})'))
+            page.on('response', lambda r: errors.append(f'HTTP {r.status}: {urlsplit(r.url).path}')
+                    if r.status >= 400 else None)
+            page.clock.install()
+            page.goto(url + '?qa=1')
+            require(not page.locator('input, form').count(), 'Unexpected form in a static game')
+            policy = page.locator('meta[http-equiv="Content-Security-Policy"]').get_attribute('content')
+            connections = [d.split() for d in policy.split(';') if d.strip().startswith('connect-src')]
+            require(connections == [['connect-src', "'self'", 'blob:', 'data:']], 'External connections enabled')
+            expected = {'og:url': SITE, 'og:image': SITE + 'share.jpg', 'twitter:card': 'summary_large_image',
+                        'og:image:width': '1200', 'og:image:height': '630', 'og:image:type': 'image/jpeg',
+                        'twitter:image': SITE + 'share.jpg', 'twitter:title': TITLE, 'og:title': TITLE}
+            for key, value in expected.items():
+                attr = 'property' if key.startswith('og:') else 'name'
+                require(page.locator(f'meta[{attr}="{key}"]').get_attribute('content') == value, f'Bad card: {key}')
+            require(page.locator('link[rel=canonical]').get_attribute('href') == SITE, 'Wrong canonical URL')
+            alt = page.locator('meta[property="og:image:alt"]').get_attribute('content')
+            require(alt and page.locator('meta[name="twitter:image:alt"]').get_attribute('content') == alt,
+                    'Missing or inconsistent preview description')
+            require(page.evaluate('''async () => {
+                const card = new Image(), icon = new Image();
+                card.src = './share.jpg'; icon.src = document.querySelector('link[rel=icon]').href;
+                await Promise.all([card.decode(), icon.decode()]);
+                return card.naturalWidth === 1200 && card.naturalHeight === 630 &&
+                    icon.naturalWidth >= 32 && icon.naturalWidth === icon.naturalHeight;
+            }'''), 'Invalid preview or favicon dimensions')
+            for href in page.locator('a[href]').evaluate_all('links => links.map(a => a.href)'):
+                target = urlsplit(href)
+                if target.scheme == 'https' and target.hostname != urlsplit(SITE).hostname:
+                    continue  # external attribution links are not fetched by CI
+                require(href.startswith(url) and page.request.head(href, max_redirects=0).ok, 'Broken local link')
+            check_title(page)
+            page.locator('#how-to').click()
+            require(page.locator('#help[open]').is_visible(), 'Help did not open')
+            page.locator('#help .close').click()
+            page.evaluate('Promise.all([...document.querySelectorAll("img[src]")].map(i => i.decode()))')
+            if screenshot:
+                page.screenshot(path=screenshot / 'menu.jpg')
+            # A stale hash must not affect the launch.
+            page.goto(url + '?qa=1#legacy')
+            page.keyboard.press('ArrowRight')
+            check_title(page)
+            page.locator('#quick-play').click()
+            # Three's compileAsync polls the driver with setTimeout. Leave the
+            # clock running until the first render, then step the inputs by hand.
+            ready = page.locator('#game:is([data-state="running"], [data-state="failed"], [data-state="paused"])')
+            ready.wait_for(timeout=300_000 if sys.platform == 'linux' else 60_000)
+            require(not errors and page.locator('#game').get_attribute('data-state') == 'running',
+                    f'Failed to start: {errors[:5]}')
+            now = datetime.fromtimestamp(page.evaluate('Date.now()') / 1000, timezone.utc)
+            page.clock.pause_at(now + timedelta(seconds=5))
+            exercise_room(page, screenshot)
+            renderer = page.evaluate('''() => {
+                const gl = document.querySelector('figure canvas').getContext('webgl2');
+                const info = gl.getExtension('WEBGL_debug_renderer_info');
+                return gl.getParameter(info ? info.UNMASKED_RENDERER_WEBGL : gl.RENDERER);
+            }''')
+            require(renderer, 'Lost WebGL context')
+            print(f'WebGL: {renderer}', flush=True)
+            page.wait_for_load_state('networkidle')
+            page.keyboard.press('Escape')
+            page.locator('#menu').click()
+            page.locator('#quick-play').wait_for()
+            check_title(page)
+            require(not errors, f'Browser failed: {errors[:5]}')
+            print('Chromium: single map, project path, links, social card, old hash and exit OK')
+        finally:
+            browser.close()
+            server.shutdown()
+
+
+def check(screenshot=None):
+    site = Path(__file__).resolve().parents[1] / 'dist'
+    validate(site)
+    # Expose only dist/ on loopback, at the same subpath as on GitHub Pages.
+    with tempfile.TemporaryDirectory() as root:
+        (Path(root) / SLUG).symlink_to(site, target_is_directory=True)
+        smoke(root, screenshot)
+
+
+if __name__ == '__main__':
+    check()
