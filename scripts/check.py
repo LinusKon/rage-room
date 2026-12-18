@@ -104,6 +104,13 @@ def check_title(page):
         return !clip.hidden && !clip.paused && clip.currentTime > 0 && clip.buffered.length &&
                clip.buffered.end(clip.buffered.length - 1) >= clip.duration - 0.1;
     }""")
+    # A failed texture upload leaves a solid glass panel instead of the letters.
+    title = page.locator('.title-block.optical canvas')
+    title.wait_for()
+    require(title.evaluate("""canvas => {
+        const gl = canvas.getContext('webgl2');
+        return gl && gl.getError() === gl.NO_ERROR;
+    }"""), 'Glass title failed to render')
     require(not page.locator('#all-rooms, #rooms, #open-room, #room-file, #current-room, '
                              '#prev-room, #next-room, [data-world], input[type=file]').count(),
             'Unexpected level selection or import')

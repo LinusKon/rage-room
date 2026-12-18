@@ -387,8 +387,11 @@ export function createMenuGlass(button, video, poster) {
 
   function update() {
     const now = performance.now();
-    if (disposed || hit || !field || !letters.naturalWidth || now - last < 1000 / 30) return;
+    if (disposed || hit || !field || now - last < 1000 / 30) return;
+    // WebP headers expose dimensions before the one-shot texture upload is safe.
+    if (!ready && (!letters.complete || !letters.naturalWidth)) return;
     const live = video.readyState >= 2 && video.videoWidth > 0;
+    if (!live && !poster.complete) return;
     const sw = live ? video.videoWidth : poster.naturalWidth,
       sh = live ? video.videoHeight : poster.naturalHeight;
     if (sw && sh) {
