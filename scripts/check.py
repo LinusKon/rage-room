@@ -327,7 +327,7 @@ def smoke(root, packed_parts, screenshot):
                     'R did not announce the next spray track')
             page.wait_for_load_state('networkidle')
             page.keyboard.press('1')
-            require(page.evaluate('__rage().radio.genre === "lofi"') and not title.is_visible(),
+            require(page.evaluate('__rage().radio.genre === "drill"') and not title.is_visible(),
                     'A spray track remained on screen after switching to the axe')
             page.wait_for_load_state('networkidle')
             page.keyboard.press('Escape')

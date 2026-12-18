@@ -13,10 +13,10 @@ function station(genre, tracks) {
 }
 
 const titles = {
-  leanback: 'Leanback',
-  'quiet-hours': 'Quiet Hours',
-  'last-train': 'Last Train',
-  westside: 'Westside',
+  'wear-and-tear': 'Wear and Tear',
+  'stud-finder': 'Stud Finder',
+  deadbolt: 'Deadbolt',
+  'double-parked': 'Double Parked',
   curbside: 'Curbside',
   'drop-cloth': 'Drop Cloth',
 };
@@ -24,9 +24,9 @@ const titles = {
 // One streaming element, permanently routed through the ducking bus. The
 // inactive station retains just a position, not a decoder or a PCM buffer.
 export function createRadio(media, urls, availability) {
-  const lofi = station('lofi', ['leanback', 'quiet-hours', 'last-train']);
-  const spray = station('spray', ['westside', 'curbside', 'drop-cloth']);
-  let current = lofi,
+  const drill = station('drill', ['wear-and-tear', 'stud-finder', 'deadbolt']);
+  const spray = station('spray', ['double-parked', 'curbside', 'drop-cloth']);
+  let current = drill,
     active = false,
     loaded = false,
     playing = false;
@@ -82,7 +82,7 @@ export function createRadio(media, urls, availability) {
     );
   }
   function select(painting) {
-    const next = painting ? spray : lofi;
+    const next = painting ? spray : drill;
     if (next === current) return;
     announce = null;
     pause();

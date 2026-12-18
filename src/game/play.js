@@ -472,7 +472,7 @@ export async function play(data, { qa, audio, pause }) {
     caption?.remove();
   }
   function setTitle({ genre, title, failed }) {
-    caption.textContent = failed ? 'Music unavailable' : `${genre === 'lofi' ? 'Lo-Fi' : 'West Coast'} · ${title}`;
+    caption.textContent = failed ? 'Music unavailable' : `${genre === 'drill' ? 'Drill' : 'West Coast'} · ${title}`;
   }
   function nextTrack() {
     if (!caption) {

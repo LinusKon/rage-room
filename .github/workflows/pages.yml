@@ -44,11 +44,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release download apartment-v5 --repo LinusKon/rage-room --pattern apartment-v5.zip --dir "$RUNNER_TEMP"
+          gh release download apartment-v6 --repo LinusKon/rage-room --pattern apartment-v6.zip --dir "$RUNNER_TEMP"
       - name: Install the locked dependencies and verify the pack
         run: |
           npm ci --ignore-scripts --no-audit --no-fund
-          npm run assets -- "$RUNNER_TEMP/apartment-v5.zip"
+          npm run assets -- "$RUNNER_TEMP/apartment-v6.zip"
       - name: Run the game tests
         run: npm test
       - name: Build the static site

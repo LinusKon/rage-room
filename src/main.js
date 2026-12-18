@@ -20,7 +20,6 @@ help.addEventListener('click', (event) => {
 });
 
 const foyer = createFoyer(lobby);
-const nextEncore = !history.state?.encore;
 document.querySelector('#quick-play').onclick = async (event) => {
   if (lobby.inert) return;
   // Browser permissions are tied to this click. Ask before the first await.
@@ -40,7 +39,7 @@ document.querySelector('#quick-play').onclick = async (event) => {
   lockPointer(canvas);
   function backToMenu() {
     audio.setPaused(true);
-    history.replaceState({ sound: sound.getAttribute('aria-pressed') === 'true', encore: nextEncore }, '', location.href);
+    history.replaceState({ sound: sound.getAttribute('aria-pressed') === 'true' }, '', location.href);
     location.reload();
   }
   document.querySelector('#menu').onclick = backToMenu;

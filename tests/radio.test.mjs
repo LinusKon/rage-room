@@ -4,7 +4,7 @@ import { Matrix4, PerspectiveCamera } from 'three';
 import { controls } from '../src/game/controls.js';
 import { createRadio } from '../src/game/radio.js';
 
-const tracks = ['leanback', 'quiet-hours', 'last-train', 'westside', 'curbside', 'drop-cloth'];
+const tracks = ['wear-and-tear', 'stud-finder', 'deadbolt', 'double-parked', 'curbside', 'drop-cloth'];
 const urls = Object.fromEntries(tracks.map((id) => [id, id + '.mp3']));
 
 function storage(t) {
@@ -76,7 +76,7 @@ test('start loads one song; natural endings and skips wrap each station independ
   radio.setActive(true);
   radio.setActive(true);
   radio.select(false);
-  assert.deepEqual(loads, ['leanback.mp3']);
+  assert.deepEqual(loads, ['wear-and-tear.mp3']);
   for (const spray of [false, true]) {
     radio.select(spray);
     const names = tracks.slice(spray ? 3 : 0, spray ? 6 : 3);
@@ -126,9 +126,9 @@ test('rapid switches preserve both cursors and discard obsolete successes, error
   await Promise.resolve();
   const replay = receiver();
   replay.radio.setActive(true);
-  assert.equal(replay.media.src, 'quiet-hours.mp3');
+  assert.equal(replay.media.src, 'stud-finder.mp3');
   replay.radio.select(true);
-  assert.equal(replay.media.src, 'westside.mp3');
+  assert.equal(replay.media.src, 'double-parked.mp3');
 });
 
 test('pause during a pending start freezes the cursor; a muted skip waits for resume', async (t) => {
@@ -146,11 +146,11 @@ test('pause during a pending start freezes the cursor; a muted skip waits for re
   assert.equal(media.currentTime, 9);
   radio.setActive(false);
   radio.next();
-  assert.deepEqual(loads, ['leanback.mp3']);
+  assert.deepEqual(loads, ['wear-and-tear.mp3']);
   radio.setActive(true);
   requests[1].reject(new Error('cancelled'));
   await Promise.resolve();
-  assert.equal(media.src, 'quiet-hours.mp3');
+  assert.equal(media.src, 'stud-finder.mp3');
   assert.equal(radio.status().offset, 0);
 });
 
@@ -160,18 +160,18 @@ test('an end queued at pause advances only on resume; announced titles follow fa
   radio.setActive(true);
   radio.setActive(false);
   media.end();
-  assert.equal(radio.status().track, 'leanback');
+  assert.equal(radio.status().track, 'wear-and-tear');
   radio.setActive(true);
   media.onended();
-  assert.deepEqual(loads, ['leanback.mp3', 'quiet-hours.mp3']);
+  assert.deepEqual(loads, ['wear-and-tear.mp3', 'stud-finder.mp3']);
   const titles = [];
   radio.next(({ title }) => titles.push(title));
   media.error = 'unavailable';
   media.onerror();
-  assert.deepEqual(titles, ['Last Train', 'Leanback']);
+  assert.deepEqual(titles, ['Deadbolt', 'Wear and Tear']);
   media.end();
   media.end();
-  assert.equal(media.src, 'leanback.mp3');
+  assert.equal(media.src, 'wear-and-tear.mp3');
 });
 
 test('a gesture denial retries the same selection; missing files skip once and cannot spin', async (t) => {
@@ -183,7 +183,7 @@ test('a gesture denial retries the same selection; missing files skip once and c
   requests[0].reject(new DOMException('gesture', 'NotAllowedError'));
   await Promise.resolve();
   radio.setActive(true);
-  assert.equal(media.src, 'leanback.mp3');
+  assert.equal(media.src, 'wear-and-tear.mp3');
   for (let i = 1; i <= 3; i++) {
     media.error = 'file unavailable';
     media.onerror();
@@ -191,15 +191,15 @@ test('a gesture denial retries the same selection; missing files skip once and c
     await Promise.resolve();
   }
   radio.setActive(true);
-  assert.deepEqual(loads, ['leanback.mp3', 'quiet-hours.mp3', 'last-train.mp3']);
+  assert.deepEqual(loads, ['wear-and-tear.mp3', 'stud-finder.mp3', 'deadbolt.mp3']);
   assert.ok(set.unavailable);
   radio.select(true);
-  assert.equal(media.src, 'westside.mp3');
+  assert.equal(media.src, 'double-parked.mp3');
   assert.equal(set.unavailable, false);
   radio.select(false);
   assert.equal(set.unavailable, true);
   radio.next();
-  assert.equal(media.src, 'leanback.mp3');
+  assert.equal(media.src, 'wear-and-tear.mp3');
   assert.equal(set.unavailable, false);
 });
 
@@ -239,10 +239,10 @@ test('only a plain R during live play changes the current song, without moving t
   live = true;
   for (const key of ['repeat', 'shiftKey', 'ctrlKey', 'metaKey', 'altKey', 'isComposing']) {
     press({ [key]: true });
-    assert.equal(radio.status().track, 'leanback');
+    assert.equal(radio.status().track, 'wear-and-tear');
   }
   press();
   press({ repeat: true });
-  assert.equal(radio.status().track, 'quiet-hours');
+  assert.equal(radio.status().track, 'stud-finder');
   assert.equal(input.feet.x, 1.5);
 });
