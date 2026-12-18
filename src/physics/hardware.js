@@ -261,6 +261,14 @@ export function unsupported(batch, p, out) {
           q.role !== 'slat'
         )
           drop(q);
+  } else if (role === 'rail' && study === 'shoe-rack') {
+    // Screws pass through the post into the end grain of the cross rail.
+    // Side stringers run right up to the posts, unlike the ends of the rack.
+    if (p.size.z > p.size.x) return;
+    const seat = p.box.clone();
+    seat.min.x -= 0.04;
+    seat.max.x += 0.04;
+    for (const q of batch) if (q.role === 'fixture' && seat.intersectsBox(q.box)) drop(q);
   } else if (role === 'leg' && ['shoe-rack', 'vanity', 'dresser'].includes(study)) {
     const legs = batch.filter((q) => q.role === 'leg' && held(q));
     const near = p.box.clone().expandByScalar(0.012),

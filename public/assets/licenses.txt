@@ -6,13 +6,16 @@ Media
 The MIT license for the game code does not cover the artwork or apartment pack.
 The apartment models, textures and audio are provided for use with Rage Room.
 No separate license to redistribute the soundtrack or generated effects is granted.
-Eleven Music terms: https://elevenlabs.io/music-terms
 The third-party materials credited below retain their stated licenses.
 
 Music and sound design
 
-Original instrumental created in collaboration with ElevenLabs (Eleven Music v2.5).
-Tool sounds sampled from six motion studies generated with FLUX 3 Max.
+Original Lo-Fi instrumental and West Coast track made with MiniMax Music 3.
+Footsteps sampled from four Kling 4.5 Preview studies. Object contacts adapted
+from the apartment's own HappyWan material studies.
+Tool sounds sampled from five motion studies generated with FLUX 3 Max.
+Spray-can rattle, valve and hiss sampled from a MiniMax H3 Max Turbo study.
+The fal mark belongs to fal and is not covered by the source code license.
 Courtyard ambience, contact resonances and seam tears synthesized for the game.
 
 Software
@@ -22,7 +25,7 @@ Rapier 3D — Apache License 2.0 — https://rapier.rs/
 The Three.js and Rapier license texts follow the sound credits.
 
 GLSL Studies — https://github.com/gokayfem/glsl-studies
-Adapted material studies: Tooled leather, Wood end grain, Southern magnolia,
+Adapted material studies: Tongue-and-groove boards, Exposed plywood plies, Ruby grapefruit, Tooled leather, Wood end grain, Southern magnolia,
 Unglazed terracotta with grog, Ash glaze drip over raw clay, Laminated safety
 glass spiderweb, Woven selvedge, Velvet, Powder coat orange peel texture,
 Directional scuff scratches, Flaking lime plaster over lath, Crazed celadon

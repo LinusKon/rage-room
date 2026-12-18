@@ -310,7 +310,7 @@ export function createDevices(parts) {
       if (hit.film && hit.deviceCuts?.has(item.source)) item.hole = hit.localPoint;
       mounts.mark(hit, now);
       if (chips && now !== undefined) ejectDevice(chips.world, item, hit);
-      details.mark(item, parts[hit.piece], hit, now);
+      if (hit.tool !== 'saw') details.mark(item, parts[hit.piece], hit, now);
       item.panel?.sync();
     }
     item.panel?.mark(hit, now);

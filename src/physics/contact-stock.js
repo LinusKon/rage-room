@@ -8,6 +8,7 @@ const materials = {
   fabric: { density: 74, grip: 0.86, bounce: 0.015, drag: 1.5, spinDrag: 4.7 },
   paper: { density: 240, grip: 0.5, bounce: 0.034, drag: 1.14, spinDrag: 2.7 },
   bread: { density: 180, grip: 0.73, bounce: 0.045, drag: 0.77, spinDrag: 3.2 },
+  citrus: { density: 855, grip: 0.64, bounce: 0.075, drag: 0.43, spinDrag: 2.35 },
   metal: { density: 1650, grip: 0.29, bounce: 0.26, drag: 0.1, spinDrag: 0.74 },
   plastic: { density: 540, grip: 0.37, bounce: 0.32, drag: 0.26, spinDrag: 1.04 },
   glass,
@@ -46,6 +47,11 @@ const weights = {
 // (notably panes and paper) is for collision only, never extra material.
 export function bodyWeight(p, kg) {
   if (Object.hasOwn(weights, p.role)) return weights[p.role];
+  // The folded wire frame encloses mostly air, especially across the temples.
+  if (p.study === 'glasses') return p.role === 'lens' ? 0.0065 : 0.0042;
+  // The envelope of a whole orange (or a half) is an ellipsoid, not a box.
+  if (p.stockKind === 'citrus' && p.role !== 'pulp')
+    return (Math.PI / 6) * p.size.x * p.size.y * p.size.z * materials.citrus.density;
   if (p.role === 'housing' && p.profile === 'tv') return 6.7;
   if (p.role === 'base' && (p.profile === 'monitor' || p.profile === 'laptop')) return 1.46;
   const { x, y, z } = p.size,
@@ -124,11 +130,12 @@ export function pointImpulse(body, p, hit, radius) {
       : hit.tool === 'drill'
         ? 0.24
         : hit.tool === 'saw'
-          ? 0.49
+          ? Math.min(6.1, 6.4 / (0.52 + mass))
           : Math.min(3.92, (2.08 * 0.72) / (0.38 + mass));
   body.worldCom(center);
   arm.subVectors(hit.point, center).clampLength(0, radius).add(center);
   if (pry) push.set(hit.nx, 1.45, hit.nz);
+  else if (hit.tool === 'saw') push.set(hit.nx - 0.23 * hit.nz, 0.59, hit.nz + 0.23 * hit.nx);
   else if (heavy && hit.inward) push.copy(hit.inward);
   else push.set(-hit.nx, 0.21, -hit.nz);
   push.setLength(mass * speed * (p.kind === 'fabric' ? 0.38 : 1) * Math.sqrt(p.motion?.kick ?? 1));

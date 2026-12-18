@@ -137,23 +137,128 @@ uniform highp sampler2DArray sprayPaint;
 float paintCover=0.;
 float paintShell=1.;
 float bareMetal=0.;
+float paintHeight=0.,paintWet=0.;
+
+// Deposit detail lives in metres in the original face, independent of atlas
+// slots or the order panels were first touched. Texture alpha is dose; RGB carries the accumulated pigments.
+vec3 sprayCoat(vec3 base,float kind,vec2 p,vec3 dye,float alpha,float pixel){
+  bool cloth=kind==MAT_FABRIC;
+  float resolved=1.-smoothstep(.0014,.0047,pixel);
+  float tooth=resolved*(pulp(p*vec2(107.,134.))-.5);
+  float dust=0.,bead=0.;
+  if(pixel<.0028){
+    float fine=1.-smoothstep(.00056,.00194,pixel);
+    dust=fine*(pulp(p*(cloth?vec2(219.,524.):vec2(391.))+.57*tooth)-.5);
+    // Jitter each centre inside a rotated cell. Filter the round cap and
+    // blend back to the continuous film before it becomes subpixel.
+    vec2 q=mat2(.8,.6,-.6,.8)*p*157.;
+    vec2 key=floor(q);
+    vec2 centre=.24+.52*vec2(grit(key),grit(key+17.3));
+    float seed=grit(key-8.7);
+    float size=.067+.159*seed;
+    float aa=clamp(pixel*91.,.012,.24);
+    bead=(1.-smoothstep(size-aa,size+aa,length(fract(q)-centre)))*
+      smoothstep(.82-.69*alpha,.99-.69*alpha,seed)*smoothstep(0.,.034,alpha)*
+      (1.-smoothstep(.001,.0028,pixel));
+  }
+  float dose=clamp(alpha+alpha*(1.-alpha)*(1.08*tooth+1.79*dust),0.,1.);
+  float wet=smoothstep(.37,.97,dose);
+  float film=dose*(1.74-.74*dose);
+  float pigment=mix(film,1.,bead*(cloth?.38:.86));
+  dye*=1.08-.16*smoothstep(.04,.73,dose);
+  if(cloth){
+    // A wick rather than a raised clearcoat. Preserve the dyed yarn's
+    // original light/dark pattern even under a saturated pass.
+    dye*=.36+.76*sqrt(max(0.,luminanceOf(base)))+.17*dust;
+  }else{
+    float rim=4.*film*(1.-film);
+    dye*=1.+.081*tooth+.072*dust-.17*wet;
+    paintWet=max(paintWet,max(wet,.78*bead));
+    paintHeight+=film*(.00027+.00046*wet+.00022*tooth+.00013*dust)
+                +.00018*rim+.00029*bead*(1.-film);
+  }
+  paintCover+=pigment*(1.-paintCover);
+  return mix(base,dye,pigment);
+}
+
+// Evaluate the whole quad before masking. Convert the film thickness to a
+// bounded view-space slope so the meniscus catches real window reflections.
+void sprayFinish(float kind,vec3 view,inout float finish,inout vec3 n){
+  if(!sideDamage)return;
+  vec2 slope=vec2(dFdx(paintHeight),dFdy(paintHeight));
+  vec3 sx=-dFdx(view),sy=-dFdy(view);
+  if(paintCover<=0.||kind==MAT_FABRIC)return;
+  vec3 rx=cross(sy,n),ry=cross(n,sx);
+  float det=dot(sx,rx);
+  vec3 bend=(slope.x*rx+slope.y*ry)*(sign(det)/max(abs(det),1.e-10));
+  n=normalize(n-paintCover*bend*inversesqrt(1.+15.*dot(bend,bend)));
+  finish=mix(finish,mix(.41,.155,paintWet),paintCover);
+}
 #if defined(CELADON) || defined(TERRAZZO) || defined(WATER_SCALE)
   // Linear, tileable masks: two firing crack scales, angular aggregate,
   // evaporated droplets. The cell searches are baked, not per fragment.
   uniform sampler2D patinaMap;
 #endif
-#if defined(TURNED_RING) || defined(CAST_IRON) || defined(RUBBED_PULL)
+#if defined(TURNED_RING) || defined(CAST_IRON) || defined(RUBBED_PULL) || defined(CITRUS)
   uniform vec3 finishCentre;
+#endif
+#ifdef CITRUS
+  uniform vec4 citrusShape; // inverse radii; w is the painted top of an existing half
+  // Axial wedges and pith occupy a single solid. The two sides of a cut
+  // agree even after the pieces turn, including a cut through a painted half.
+  vec3 orangeSection(vec3 q,float pixel,out float bump,out float wet){
+    float r=length(q.xz),aa=clamp(pixel*citrusShape.x,.001,.17);
+    float detail=1.-smoothstep(.012,.061,aa);
+    float phase=grit(floor(finishCentre.xz*300.));
+    float rays=9.+floor(phase*3.);
+    float a=atan(q.z,q.x+.000001)+phase*6.2831853+.074*q.y;
+    // The same periodic distortion on either side of atan's seam.
+    float arc=a*rays*.15915494+.048*sin(8.*r+phase*13.+3.*a)+.12*sin(4.*a);
+    float slice=floor(arc),s=fract(arc)-.5;
+    float fromWall=(.5-abs(s))*r*6.2831853/rays;
+    float pulpSeed=grit(vec2(mod(slice,rays),phase));
+    // The sac axes fan out from the core. Use the distance along each
+    // segment, not the angle alone: cells keep their width near the pith.
+    float sector=s*6.2831853/rays;
+    vec2 along=r*vec2(cos(sector),sin(sector));
+    vec2 offset=pulpSeed*vec2(.38,.71);
+    float lod=max(0.,log2(aa*330.));
+    vec2 uv=along*vec2(.198,.436)+q.y*vec2(.119,.291)+offset;
+    vec4 cell=textureLod(finishGrain,uv,lod);
+    // The white sponge crosses the wedges. An independent, isotropic
+    // mapping keeps it continuous around the peel and over fresh cuts.
+    vec2 tissue=textureLod(finishGrain,(q.xz+q.y*vec2(.51,-.67))*.53+phase,lod+.26).ba;
+    float sac=cell.a-.52,fleck=tissue.x-.51,fibre=tissue.y-.52;
+    float rim=length(q)+.009*sin(9.*a+phase*6.)+.005*sin(18.*a+q.y)+.019*fibre;
+    float axis=r+.017*sin(a*6.+phase*23.)+.018*fibre;
+    float core=1.-smoothstep(.056-.4*aa,.098+.37*aa,axis);
+    float membrane=1.-smoothstep(.002,.011+.62*aa,fromWall+.009*fibre);
+    float pith=max(core,smoothstep(.852-aa*.42,.885+aa*.4,rim+.021*fleck));
+    float rind=smoothstep(.942-aa*.42,.965+aa*.37,rim);
+    float white=max(pith,membrane*(.62+.27*pulpSeed));
+    float edge=smoothstep(.0,.052,fromWall);
+    float body=smoothstep(-.24,.19,sac);
+    vec3 juice=mix(vec3(.76,.064,.001),vec3(1.,.329,.013),.23+.29*pulpSeed+.17*edge+.24*body);
+    juice*=1.+detail*(.91*sac+.23*fleck);
+    juice+=vec3(.34,.21,.065)*smoothstep(.124,.36,sac)*detail;
+    vec3 sponge=vec3(.92,.685,.353)*(1.+.57*fleck+.42*fibre);
+    vec3 skin=vec3(1.,.186,.005)*(1.+.25*fleck-.16*fibre);
+    wet=(1.-white)*(1.-rind)*clamp(.86+.69*sac,0.,1.);
+    bump=detail*(.00021*body*wet+.00031*sac*wet+.00013*fleck-.00017*membrane)-.00025*core;
+    return mix(mix(juice,sponge,white),skin,rind);
+  }
 #endif
 // Complement the relief in the texture alpha. Coordinates and heights are metres
 // in the original room: neither a moving part nor a fracture starts a new pattern.
-void apartmentFinish(float kind,float code,float outside,float wear,vec3 dx,vec3 dy,vec3 view,
+void apartmentFinish(float kind,float code,float piece,float outside,float wear,vec3 dx,vec3 dy,vec3 view,
                      #ifdef WAX_LEAF
                        vec2 leafUV,
                      #endif
                      inout vec3 albedo,inout float finish,float metallic,inout vec3 n,float baseFinish){
-  #ifndef WAX_LEAF
-    if(kind!=MAT_WOOD&&kind!=MAT_METAL&&kind!=MAT_CERAMIC)return;
+  #if defined(CITRUS) || defined(OPEN_CRUMB) || defined(SOFT_WEAVE)
+    return;
+  #elif !defined(WAX_LEAF)
+    if(kind==MAT_FABRIC)return;
   #endif
   float pixel=max(length(dx),length(dy));
   float detail=1.-smoothstep(.0014,.0046,pixel);
@@ -272,15 +377,36 @@ void apartmentFinish(float kind,float code,float outside,float wear,vec3 dx,vec3
     height=.00059*groove+.00073*node;
     tone=.58+.78*groove+.32*node;
   #else
-  if(kind==MAT_CERAMIC&&baseFinish>.8){
+  if(kind==MAT_PLASTIC||kind==MAT_PAPER||kind==MAT_GLASS||kind==MAT_SCREEN){
+    // Matte moulding, the calendered fibres of a printed page and a faint
+    // wipe across glazing all respond differently to a moving light.
+    vec2 uv=face.y>.72?restPoint.xz:vec2(restPoint.x-restPoint.z,restPoint.y);
+    vec3 stock=textureLod(finishGrain,uv*4.3,max(0.,log2(pixel*3300.))).rgb-vec3(.47,.51,.51);
+    float dotGrain=detail*stock.b,drag=stock.r+.59*stock.g;
+    if(kind==MAT_PLASTIC){
+      float mould=smoothstep(.21,.67,baseFinish);
+      height=.000128*dotGrain*(.42+mould)+.000036*stock.r;
+      tone+=.125*dotGrain+.054*drag;
+      polish=.039+.167*dotGrain+.076*stock.r-.026*mould;
+    }else if(kind==MAT_PAPER){
+      height=.00016*dotGrain+.000052*stock.g;
+      tone+=.24*dotGrain+.09*drag;
+      polish=.027+.19*stock.g-.18*dotGrain;
+    }else{
+      float wipe=smoothstep(.048,.31,stock.r+.32*stock.b);
+      height=.000027*dotGrain;
+      polish=.018-.084*wipe*detail;
+    }
+  }else if(kind==MAT_CERAMIC&&baseFinish>.8){
     // The apartment packs masonry as ceramic. Project continuously across the
     // wall panels, including the two rows either side of their invisible joint.
     vec2 uv=face.y>.7?restPoint.xz:vec2(restPoint.x-restPoint.z,restPoint.y);
     vec2 t=mat2(.96,.28,-.28,.96)*uv;
     float wash=pulp(t*vec2(3.8,8.6))-.5;
     float drag=pulp(t*vec2(13.,52.)+.86*wash)-.5;
-    float sand=detail>0.?detail*(pulp(uv*208.+drag)-.5):0.;
-    float pit=fine>0.?fine*smoothstep(.76,.96,pulp(t*574.)+.16*sand):0.;
+    vec2 mineral=textureLod(finishGrain,t*2.73,max(0.,log2(pixel*2100.))).ba;
+    float sand=detail*(mineral.x-.51);
+    float pit=fine*(1.-smoothstep(.22,.41,mineral.y+.31*sand));
     // Isolated scuffs in the paint above the 10 cm skirting, not a dark border.
     float rub=(1.-smoothstep(.10,.27+.13*wash,restPoint.y))*smoothstep(.16,.46,drag+.34*wash);
     height=.0012*wash+.00057*drag+.00034*sand-.00018*pit;
@@ -293,9 +419,9 @@ void apartmentFinish(float kind,float code,float outside,float wear,vec3 dx,vec3
       float slurry=pulp(sweep*vec2(2.1,3.7)+.13*wash)-.5;
       float lip=pulp(sweep*vec2(3.7,28.)+slurry*1.6)-.5;
       float chalk=smoothstep(.12,.39,slurry+.32*wash);
-      float tooth=detail*(pulp(uv*vec2(326.,287.)+.75*lip)-.5);
-      height+=.0019*slurry+.00068*lip+.00055*tooth;
-      tone+=.116*slurry+.068*lip+.145*tooth-.035*chalk;
+      float tooth=detail*(mineral.y-.52+.43*sand);
+      height+=.0019*slurry+.00068*lip+.00068*tooth-.00019*pit;
+      tone+=.124*slurry+.076*lip+.183*tooth-.041*chalk;
       albedo*=mix(vec3(1.),vec3(1.045,1.009,.962),chalk*outside*(1.-wear));
       polish+=.083*lip-.058*chalk;
     #endif
@@ -305,8 +431,9 @@ void apartmentFinish(float kind,float code,float outside,float wear,vec3 dx,vec3
     float porous=smoothstep(.3,.69,baseFinish);
     vec2 uv=vec2(restPoint.x-.5*(restPoint.y+restPoint.z),.866*(restPoint.y-restPoint.z));
     float flow=pulp(uv*31.)-.5;
-    float tooth=detail>0.?detail*(pulp(uv*182.+flow)-.5):0.;
-    float dimple=fine>0.?fine*smoothstep(.81,.97,pulp(uv*622.)):0.;
+    vec2 slip=textureLod(finishGrain,uv*3.86,max(0.,log2(pixel*2965.))).ba;
+    float tooth=detail*(slip.x-.51);
+    float dimple=fine*(1.-smoothstep(.19,.34,slip.y));
     height=.00039*flow+(.00012+.00021*porous)*tooth-.00008*dimple;
     tone+=(.023+.062*porous)*flow-.085*dimple;
     polish=.72*(finish-baseFinish)*(1.-porous)+.058*flow+.044*tooth-.085*dimple;
@@ -319,36 +446,39 @@ void apartmentFinish(float kind,float code,float outside,float wear,vec3 dx,vec3
     vec2 uv=vec2(v.x,v.y+v.z);
     if(end>.91)uv=kind==MAT_WOOD?vec2(v.y,length(v.yz-vec2(.19,.09))):v.yz;
     if(kind==MAT_WOOD){
-      #ifdef PACKED_HEIGHT
-        float open=1.-.76*smoothstep(.49,.77,luminanceOf(albedo));
+      #ifdef USE_MAP
+        float open=1.-.74*smoothstep(.49,.81,luminanceOf(albedo));
       #else
-        float open=.23; // painted mouldings
+        float open=.26; // painted mouldings
       #endif
+      // The long channel is cut through springwood pores; oil pools there.
+      // Two filtered channels replace separate per-pixel noise octaves.
       float oil=pulp(uv*vec2(4.,21.))-.5;
-      uv.y+=.0037*oil;
-      float fibre=detail>0.?detail*(pulp(uv*vec2(14.,191.))-.5):0.;
-      float pore=fine>0.?fine*smoothstep(.64,.94,pulp(uv*vec2(63.,678.))-.42*fibre):0.;
-      // Oil collects in open vessels. High spots on horizontal work surfaces
-      // and floorboards burnish first, leaving the pores comparatively matte.
-      float buff=face.y*smoothstep(-.15,.39,oil+.68*fibre);
-      height=open*(.00038*oil+.00025*fibre-.00016*pore);
-      tone+=open*(.056*oil+.099*fibre-.17*pore);
-      polish=open*(.105*oil+.09*fibre-.13*pore+.077*buff-.049*end);
-      polish+=.063*face.y*(1.-smoothstep(.45,.65,baseFinish));
+      uv.y+=.004*oil;
+      vec2 grainUV=uv*vec2(1.38,2.67)+fract(piece*vec2(.2749,.1493));
+      vec2 oak=textureLod(finishGrain,grainUV,max(0.,log2(pixel*1760.))).rg;
+      float band=oak.r-.47,fibre=(oak.g-.51)*detail;
+      float pore=(1.-smoothstep(.16,.385,oak.g+.48*band))*detail;
+      float buff=face.y*smoothstep(-.14,.32,oil+.91*band+.42*fibre);
+      height=open*(.00041*oil+.00056*band+.00032*fibre-.00016*pore);
+      tone+=open*(.093*oil+.37*band+.16*fibre-.14*pore);
+      polish=open*(.091*oil+.24*band+.143*fibre-.097*pore+.092*buff-.065*end);
+      polish+=.067*face.y*(1.-smoothstep(.45,.65,baseFinish));
     }else{
       // Only exposed metal shows the long draw of a brush. The refrigerator,
       // enamel pans and painted rails have short, almost isotropic orange peel.
       float steel=smoothstep(.24,.78,metallic);
       float wipe=pulp(uv*vec2(12.,26.))-.5;
-      float brush=detail>0.?detail*(pulp(uv*vec2(mix(185.,9.,steel),211.))-.5):0.;
-      float score=fine>0.?fine*(pulp(uv*vec2(mix(604.,26.,steel),652.))-.5):0.;
+      vec3 drawn=textureLod(finishGrain,uv*vec2(2.8,4.7),max(0.,log2(pixel*2960.))).rgb-vec3(.47,.51,.51);
+      float brush=detail*mix(drawn.b,drawn.g,steel);
+      float score=fine*(drawn.g+.49*drawn.r);
       // Powder coating pools into rounded islands. Break up the reflected
       // sash at two frequencies, without engraving the enamel like steel.
       float orange=steel<1.&&detail>0.?pulp(mat2(46.,31.,-31.,46.)*uv+.36*wipe)-.5:0.;
       float flow=orange*(1.-steel)*detail;
       height=.00012*wipe+.000093*brush+.000047*score+.00032*flow;
       tone+=steel*(.043*brush+.057*score)+.055*flow;
-      polish=.094*wipe+(.052+.089*steel)*brush+.12*score+.09*flow;
+      polish=.094*wipe+(.074+.13*steel)*brush+.16*score+.105*flow;
       #ifdef WATER_SCALE
         // Fold the projection up the sink walls; do not let a dried ring
         // slide when the tap is knocked off or the basin is dented.
@@ -374,7 +504,7 @@ void apartmentFinish(float kind,float code,float outside,float wear,vec3 dx,vec3
   vec3 rx=cross(sy,n),ry=cross(n,sx);
   float det=dot(sx,rx);
   vec3 delta=(dFdx(height)*rx+dFdy(height)*ry)*(sign(det)/max(abs(det),1.e-10));
-  float intact=outside*(1.-wear);
+  float intact=outside*(1.-wear)*(1.-paintCover);
   n=normalize(n-intact*delta*inversesqrt(1.+22.*dot(delta,delta)));
   albedo*=mix(1.,tone,intact);
   finish=mix(finish,clamp(finish-polish,.1,1.),intact);
@@ -666,23 +796,32 @@ vec3 sideScars(vec3 c,int slot,float code,inout float relief,inout float wear,in
         uv=.25*(cell+clamp(uv,vec2(.5/64.),vec2(63.5/64.)));
         k=floor(k/16.);
       }
-      float alpha=textureLod(sprayPaint,vec3(uv,k),0.).r;
+      vec4 paint=textureLod(sprayPaint,vec3(uv,k),0.);
+      float alpha=paint.a;
       if(!wall)alpha*=1.-smoothstep(.012,.024,depth);
       if(alpha>0.){
-        float tooth=grit(floor(uv*1024.));
-        float coat=smoothstep(.035,.54,alpha);
-        float beads=smoothstep(1.-max(.001,alpha*.83),1.,tooth);
-        float pigment=mix(alpha*.54+beads*.68,alpha,coat);
-        vec3 dye=mix(vec3(.85,.037,.018),vec3(.57,.009,.006),coat)*(.91+.14*tooth);
-        // Dye sinks into the yarn. Retain the variations of the weave, not
-        // the same smooth specular film that sits on metal or glass.
-        if(surface==MAT_FABRIC)dye*=.48+.85*sqrt(max(0.,luminanceOf(c)));
-        else relief+=.06*pigment+.11*coat;
-        paintCover+=pigment*(1.-paintCover);
-        c=mix(c,dye,pigment);
+        vec2 point=wall?(abs(n.x)>.5?restPoint.zy:restPoint.xy):
+          vec2(dot(restPoint,t),dot(restPoint,cross(n,t)));
+        vec3 pigment=sRGBTransferEOTF(vec4(paint.rgb/paint.a,1.)).rgb;
+        c=sprayCoat(c,surface,point,pigment,alpha,pixel);
       }
       continue;
     }
+    #ifdef CITRUS
+      // The fine score stays on the skin. Do not project a plastic kerf
+      // over the newly exposed flesh on either side of the blade.
+      float depth=abs(dot(delta,n));
+      if(axis>=5.&&paintShell>.5&&depth<.003){
+        float fibre=pulp(q*47.)-.5;
+        float span=axis==5.||axis==12.?length(q):abs(dot(q,vec2(-sin(k),cos(k))));
+        float width=axis==5.?.0028:axis==12.?.009:.00125;
+        float line=1.-smoothstep(.25*width,width+pixel,span*mark.w+.0008*fibre);
+        line*=1.-smoothstep(.0007,.003,depth);
+        c=mix(c,vec3(.49,.116,.009)*(.93+.56*fibre),line);
+        relief-=.23*line;paintCover*=1.-line;wear=max(wear,line);
+      }
+      continue;
+    #endif
     if(axis==5.||axis==6.||axis>=10.){
       float depth=abs(dot(delta,n));
       if(depth>.006)continue;

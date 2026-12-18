@@ -1,4 +1,5 @@
 import { createAudio } from './game/audio.js';
+import { createFoyer } from './game/foyer.js';
 import { createPause, lockPointer } from './game/pause.js';
 
 const lobby = document.querySelector('#lobby');
@@ -27,16 +28,15 @@ function setSound(enabled) {
 setSound(history.state?.sound !== false);
 menuSound.onclick = () => setSound(menuSound.getAttribute('aria-pressed') !== 'true');
 
-document.querySelector('#quick-play').onclick = async () => {
-  if (lobby.hidden) return;
+const foyer = createFoyer(lobby);
+document.querySelector('#quick-play').onclick = async (event) => {
+  if (lobby.inert) return;
   // Browser permissions are tied to this click. Ask before the first await.
   const audio = createAudio(sound);
   audio.unlock();
-  lobby.hidden = true;
   game.hidden = false;
   document.body.classList.replace('in-lobby', 'in-game');
   document.querySelector('#world-name').textContent = document.title;
-  loading.textContent = `Loading ${document.title}…`;
   const enabled = menuSound.getAttribute('aria-pressed') === 'true';
   history.replaceState({ sound: enabled }, '', location.href);
   history.pushState({ playing: true, sound: enabled }, '', location.href);
@@ -54,6 +54,7 @@ document.querySelector('#quick-play').onclick = async () => {
   addEventListener('popstate', () => location.reload());
 
   try {
+    await foyer(event, audio, loading);
     const { launch } = await import('./game/session.js');
     await launch(audio, pause);
     pause.start();

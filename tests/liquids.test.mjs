@@ -86,6 +86,14 @@ test('rind and pulp share one finite spill; viscous cream and juice keep separat
   pulp.loose = true;
   sim.hit(pulp, h);
   const partial = sim.snapshot();
+  const mist = partial.drops.filter((d) => d.vy > 0.5),
+    runoff = partial.drops.filter((d) => d.vy < 0);
+  assert.ok(mist.length && runoff.length, 'a spray above the cut and a stream onto the board');
+  assert.ok(Math.max(...mist.map((d) => d.ml)) < Math.min(...runoff.map((d) => d.ml)));
+  assert.ok(
+    mist.some((d) => d.vx > 0) && mist.some((d) => d.vx < 0),
+    'spray crosses both faces of the blade',
+  );
   function empty() {
     rind.loose = jar.loose = true;
     sim.hit(rind, h);

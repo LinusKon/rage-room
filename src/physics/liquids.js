@@ -142,9 +142,13 @@ export function createLiquids(scene, room, audio) {
       '#include <opaque_fragment>',
       `
       float rim=pow(1.-clamp(dot(normal,normalize(vViewPosition)),0.,1.),2.);
-      float clear=smoothstep(.03,.28,diffuseColor.g);
+      // Strong amber absorption: wet fruit scatters warm light rather
+      // than reflecting the sky all the way around like a water bubble.
+      float amber=smoothstep(.32,.61,diffuseColor.r-diffuseColor.g);
+      float clear=smoothstep(.03,.28,diffuseColor.g)*(1.-amber);
       diffuseColor.a=mix(.92,.26+.7*rim,clear);
-      outgoingLight+=vec3(.46,.57,.61)*rim*clear;
+      diffuseColor.a-=amber*(.36-.16*rim);
+      outgoingLight+=vec3(.46,.57,.61)*rim*clear+vec3(.24,.063,.004)*amber;
       #include <opaque_fragment>`,
     );
   };
@@ -171,7 +175,61 @@ export function createLiquids(scene, room, audio) {
   function send(x, y, z, vx, vy, vz, ml, brown, jet = false, secondary = false, link = 0, recipe) {
     drops.push({ x, y, z, vx, vy, vz, ml, brown, jet, secondary, link, recipe });
   }
+  function burstFruit(p, h, ml) {
+    // Ten rupture sites along the actual cut. Split each site's share
+    // between a fast fine tip, a bead and the heavy runoff onto the board.
+    const o = h.point ?? p.center,
+      k = h.kerf;
+    const angle = Math.atan2(k?.z ?? h.nz, k?.x ?? h.nx),
+      ux = Math.cos(angle),
+      uz = Math.sin(angle);
+    const reach = Math.min(p.size.x, p.size.z) * 0.34,
+      kick = p.motion?.kick ?? 1;
+    for (let i = 0; i < 10; i++) {
+      const along = ((i + random()) * 0.2 - 1) * reach;
+      const x = o.x + along * ux,
+        z = o.z + along * uz,
+        y = Math.max(0.015, o.y);
+      const a = angle + (i % 2 ? 1 : -1) * (1.1 + 0.9 * random()),
+        dx = Math.cos(a) * kick,
+        dz = Math.sin(a) * kick;
+      const tip = 0.01 + 0.04 * random(),
+        bead = 0.13 + 0.22 * random(),
+        speed = 0.58 + random();
+      send(x, y, z, dx * speed, 0.51 + random(), dz * speed, ml * 0.1 * tip, 0, false, false, 0, juice);
+      send(
+        x,
+        y,
+        z,
+        dx * 0.46 * speed,
+        0.22 + 0.48 * random(),
+        dz * 0.46 * speed,
+        ml * 0.1 * bead,
+        0,
+        false,
+        false,
+        0,
+        juice,
+      );
+      send(
+        x,
+        y,
+        z,
+        dx * 0.17,
+        -0.23 - random() * 0.54,
+        dz * 0.17,
+        ml * 0.1 * (1 - tip - bead),
+        0,
+        false,
+        false,
+        0,
+        juice,
+      );
+    }
+    sound(o.x, 0.45);
+  }
   function leak(p, h, recipe, ml) {
+    if (recipe === juice) return burstFruit(p, h, ml);
     const o = h.point ?? p.center,
       n = recipe === cream ? 14 : 24;
     const speed = (p.motion?.kick ?? 1) * Math.sqrt(recipe?.flow ?? 1);
@@ -412,14 +470,19 @@ export function createLiquids(scene, room, audio) {
     spray.count = Math.min(spray.instanceMatrix.count, drops.length);
     for (let i = 0; i < spray.count; i++) {
       const d = drops[i],
-        r = (d.jet ? 0.0046 : d.link ? 0.0042 : 0.0038) * Math.cbrt(d.ml);
+        fruit = d.recipe === juice,
+        r = (d.jet ? 0.0046 : d.link ? 0.0042 : fruit ? 0.00265 : 0.0038) * Math.cbrt(d.ml);
       if (d.recipe) color.copy(d.recipe.color);
       else color.copy(wetColor).lerp(coffeeColor, d.brown / d.ml);
       dummy.position.copy(d);
       direction.set(d.vx, d.vy, d.vz);
       const length = direction.length();
       dummy.quaternion.setFromUnitVectors(up, direction.normalize());
-      dummy.scale.set(r, d.link ? r : Math.max(r, length * 0.0031), r);
+      dummy.scale.set(
+        r,
+        d.link ? r : fruit ? r * (1 + 0.71 * Math.min(2, length)) : Math.max(r, length * 0.0031),
+        r,
+      );
       dummy.updateMatrix();
       spray.setMatrixAt(i, dummy.matrix);
       spray.setColorAt(i, color);

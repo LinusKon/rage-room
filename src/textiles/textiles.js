@@ -42,24 +42,56 @@ export function weaveOf({ profile, kind, role }) {
 // Work in metres on the original weave. Keep the centreline fixed
 // as a cut grows: rebuilding the pile must never sew a hole back up.
 const cuts = {
-  saw: { reach: 0.045, kick: 0.42 },
+  saw: { reach: 0.095, kick: 1.18 },
   drill: { reach: 0.031, kick: 0.16 },
   pry: { reach: 0.085, kick: 1.32 },
 };
-function opening(tool, stage, narrow) {
+const deepCut = (p) => p.weave === 'foam' || p.weave === 'down' || p.role === 'bedding';
+// The coverlet draws farther back than the baffles, and the foam holds its
+// shape. Leave each material visible around the next, narrower opening.
+const bedCuts = {
+  bedding: { width: 0.139, length: 0.407, pull: 0.053, kick: 1.65 },
+  duvet: { width: 0.109, length: 0.362, pull: 0.042, kick: 1.54 },
+  mattress: { width: 0.077, length: 0.322, pull: 0.017, kick: 1.31 },
+};
+const sawWidth = (p, stage) =>
+  (bedCuts[p.role]?.width ?? (deepCut(p) ? 0.041 : p.weave === 'pile' ? 0.027 : 0.018)) + 0.011 * (stage - 1);
+function opening(tool, stage, narrow, p) {
   const cut = cuts[tool];
   if (!cut) return;
   const drill = tool === 'drill',
     saw = tool === 'saw',
     pry = tool === 'pry';
-  const width = drill ? 0.017 + 0.003 * stage : saw ? 0.016 + 0.002 * stage : 0.023 + 0.005 * stage;
-  const length = drill ? width : (saw ? 0.12 + 0.024 * stage : 0.058 + 0.014 * stage) * (narrow ? 0.72 : 1);
-  const axis = (y) => (pry ? 0.48 * Math.abs(y) : saw ? 0.002 * Math.sin(310 * y) : 0);
+  const width = drill ? 0.017 + 0.003 * stage : saw ? sawWidth(p, stage) : 0.023 + 0.005 * stage;
+  const bed = saw && bedCuts[p.role];
+  const length = drill
+    ? width
+    : (saw ? (bed?.length ?? (deepCut(p) ? 0.209 : 0.14)) + 0.044 * (stage - 1) : 0.058 + 0.014 * stage) *
+      (narrow ? 0.72 : 1);
+  // Teeth wander, then catch and rip out small scallops of yarn. Keep the
+  // profile fixed in metres so the next pulse widens the same path.
+  const axis = (y) =>
+    pry
+      ? 0.48 * Math.abs(y)
+      : bed
+        ? 0.009 * Math.sin(52 * y) + 0.005 * Math.sin(139 * y)
+        : saw
+          ? 0.0036 * Math.sin(113 * y) + 0.0022 * Math.sin(331 * y)
+          : 0;
   function distanceSq(x, y) {
-    if (Math.abs(y) > 2 * length) return Infinity;
-    return ((x - axis(y)) / width) ** 2 + (y / length) ** 2;
+    if (
+      Math.abs(y) > (bed ? length : 2 * length) ||
+      (saw && Math.abs(x) > 1.25 * width + (bed ? 0.014 : 0.006))
+    )
+      return Infinity;
+    const bank = bed
+      ? width * (1 + 0.15 * Math.sin(71 * y) + 0.085 * Math.sin(173 * y))
+      : saw
+        ? width * (1 + 0.13 * Math.sin(173 * y) + 0.085 * Math.sin(419 * y))
+        : width;
+    return ((x - axis(y)) / bank) ** 2 + (y / length) ** 2;
   }
-  return { tool, width, length, axis, distanceSq, kick: cut.kick, short: drill };
+  return { tool, width, length, axis, distanceSq, bed, kick: bed?.kick ?? cut.kick, short: drill };
 }
 
 export function seamAt(hit, hits) {
@@ -71,7 +103,8 @@ export function seamAt(hit, hits) {
     load = 0;
   for (const h of hits) {
     // A bore beside a saw slit starts its own hole, not a replacement slit.
-    if (h.piece !== hit.piece || !h.seam || cuts[h.tool] !== cut || h.seam.normal.dot(normal) < 0.48) continue;
+    if (h.piece !== hit.piece || !h.seam || cuts[h.tool] !== cut || h.seam.normal.dot(normal) < 0.48)
+      continue;
     if (
       local &&
       Math.abs(h.seam.normal.dot(hit.localPoint) - h.seam.normal.dot(h.seam.origin)) >
@@ -79,6 +112,9 @@ export function seamAt(hit, hits) {
     )
       continue;
     const d = h.seam.origin.distanceToSquared(hit.localPoint);
+    // A fresh track beside the slot must cut under the teeth, not spend a
+    // pulse widening a parallel track which cannot reach this stitch.
+    if (cut === cuts.saw && d > (sawWidth(hit, Math.min(5, h.textileLoad ?? h.stage)) + 0.013) ** 2) continue;
     if (d < closest) {
       closest = d;
       anchor = h.seam;
@@ -100,18 +136,21 @@ export const seamRadius = (stage) => 0.045 + 0.047 * Math.min(5, stage);
 
 // The outer face and the inside of the loose knit are both indexed. Remove
 // only triangles crossed by the slit. Picking and shadow depth see the same gap.
-function slit(p, patch, indices) {
+function slit(p, patch, indices, rim, bedMarks) {
   const g = p.mesh.geometry,
     { fibreRest: rest, uv } = g.attributes,
     index = g.index;
-  const { origin, normal, tangent, along, radius, depth, cut } = patch;
+  const { origin, normal, tangent, along, radius, depth, cut, slope = 0 } = patch;
   const center = new T.Vector3(),
     corner = new T.Vector3();
   // Match front and reverse in material space through the depth of the
   // eiderdown. On a shirt, keep a nearby cuff out of a tear in the body.
   const tailored = p.study === 'shirt' || p.study === 'jeans';
+  const saw = cut?.tool === 'saw';
   const mapped =
-    p.study && uv && (tailored || p.role === 'duvet' || p.role === 'bathTowel' || p.role === 'curtain');
+    p.study &&
+    uv &&
+    (tailored || (!saw && p.role === 'duvet') || p.role === 'bathTowel' || p.role === 'curtain');
   const at = new T.Vector3();
   function pattern(i, v) {
     if (tailored) stitch(uv, i, v);
@@ -153,14 +192,38 @@ function slit(p, patch, indices) {
   }
   // A coarse fold can cover an entire drill bit between three vertices.
   // Always remove the actual contact face, even if its centroid lies outside.
-  const face = cut && new T.Triangle();
+  const face = cut && new T.Triangle(),
+    contact = patch.contact ?? origin;
+  // Keep only edges shared by a lost face and a surviving neighbour. A
+  // later cut across an old bank removes its thread roots as well.
+  const edges = saw || rim.size ? new Set() : null,
+    n = rest.count;
+  const key = (a, b) => (a < b ? a * n + b : b * n + a);
+  function toggle(a, b) {
+    const k = key(a, b);
+    if (!edges.delete(k)) edges.add(k);
+  }
+  const stuffed = saw && (p.weave === 'foam' || p.weave === 'down'),
+    marks = bedMarks || (saw && new Uint8Array(n));
+  function crossed(v) {
+    const z = v.dot(normal);
+    return Math.abs(z) < depth && inside(v.dot(tangent), v.dot(along) - z * slope);
+  }
+  // Padding can have broad triangles fanning from a single centre vertex.
+  // Cut the whole fan around each affected stitch, on both sides of the pad.
+  if (stuffed && !bedMarks)
+    for (let i = 0; i < n; i++) marks[i] = crossed(corner.fromBufferAttribute(rest, i).sub(origin));
   let write = 0;
   const count = Math.min(index.count, g.drawRange.count);
   for (let i = 0; i < count; i += 3) {
     const a = index.getX(i),
       b = index.getX(i + 1),
       c = index.getX(i + 2);
-    if (mapped) {
+    let lost;
+    // Both bed skins are densely sampled. Their stitches were classified
+    // once with the pulse, not again for every adjacent triangle centroid.
+    if (bedMarks) lost = (marks[a] | marks[b] | marks[c]) & 1;
+    else if (mapped) {
       pattern(a, center)
         .add(pattern(b, corner))
         .add(pattern(c, corner))
@@ -170,28 +233,329 @@ function slit(p, patch, indices) {
         y = center.y * length;
       const cross = p.role === 'duvet' ? y : x,
         run = p.role === 'duvet' ? x : y;
-      if (center.z === 0 && inside(cross, run)) continue;
-    } else {
+      lost = center.z === 0 && inside(cross, run);
+    } else if (stuffed && (marks[a] || marks[b] || marks[c])) lost = true;
+    else {
       center
         .fromBufferAttribute(rest, a)
         .add(corner.fromBufferAttribute(rest, b))
         .add(corner.fromBufferAttribute(rest, c))
         .multiplyScalar(1 / 3)
         .sub(origin);
-      if (Math.abs(center.dot(normal)) < depth && inside(center.dot(tangent), center.dot(along))) continue;
+      lost = crossed(center);
     }
     if (
-      face &&
-      corner.fromBufferAttribute(rest, a).distanceToSquared(origin) < 0.15 ** 2 &&
-      face.setFromAttributeAndIndices(rest, a, b, c).closestPointToPoint(origin, corner).distanceToSquared(origin) < 1e-10
-    )
+      lost ||
+      (face &&
+        (bedMarks
+          ? marks[a] === 2
+          : corner.fromBufferAttribute(rest, a).distanceToSquared(contact) < 0.15 ** 2) &&
+        face
+          .setFromAttributeAndIndices(rest, a, b, c)
+          .closestPointToPoint(contact, corner)
+          .distanceToSquared(contact) < 1e-10)
+    ) {
+      if (edges) {
+        toggle(a, b);
+        toggle(b, c);
+        toggle(c, a);
+      }
       continue;
-    index.array[write++] = a;
-    index.array[write++] = b;
-    index.array[write++] = c;
+    }
+    if (write !== i) {
+      index.array[write] = a;
+      index.array[write + 1] = b;
+      index.array[write + 2] = c;
+    }
+    write += 3;
   }
   g.setDrawRange(0, write);
   index.needsUpdate = true;
+  if (!edges?.size) return;
+  const changed = new Set();
+  for (const k of edges)
+    if (rim.has(k)) {
+      changed.add(rim.get(k).index);
+      rim.delete(k);
+      edges.delete(k);
+    }
+  if (saw && edges.size) {
+    if (stuffed || bedMarks) marks.fill(0);
+    for (const k of edges) marks[Math.floor(k / n)] = marks[k % n] = 1;
+    for (let i = 0; i < write; i += 3)
+      for (let j = 0; j < 3; j++) {
+        const a = index.array[i + j];
+        if (!marks[a]) continue;
+        const b = index.array[i + ((j + 1) % 3)];
+        if (marks[b] && edges.has(key(a, b))) rim.set(key(a, b), { a, b, index: patch.index });
+      }
+    changed.add(patch.index);
+  }
+  return changed;
+}
+
+// Roll the printed skin back on itself. Share the profile at every stitch
+// so the cut reads as a continuous torn hem, not a comb of loose triangles.
+// Match the lining to the surviving reverse bank in the bar's projection:
+// a vertical skirt would hang across the sight line on an oblique pass.
+function cutBanks(p, patch, rim, colors, tex, yarn, fill) {
+  const { position, normal, fibreRest: rest, uv } = p.mesh.geometry.attributes;
+  const { origin, tangent, along, slope, cut, index } = patch;
+  const foam = p.role === 'mattress',
+    stuffed = p.role !== 'bedding';
+  const stitches = new Map(),
+    reverse = [],
+    skin = p.mesh.material.color;
+  const a = new T.Vector3(),
+    b = new T.Vector3(),
+    n = new T.Vector3(),
+    v = new T.Vector3();
+  const wool = new T.Color(0xfff3dc),
+    core = new T.Color(foam ? 0xe2aa58 : 0xf3e5c7);
+  const curl = [0, 0.28, 0.75, 1, 0.76, 0.44],
+    turn = [0, -0.22, -0.17, 0.14, 0.57, 0.81];
+  const light = [0.55, 0.94, 1.18, 0.96, 0.67, 0.48],
+    depth = [0, 0.056, 0.13, 0.21, 0.52, 0.82, 1];
+  const shade = [0.42, 1, 0.88, 0.76, 0.52, 0.32, 0.14];
+  function stitchAt(i) {
+    if (stitches.has(i)) return stitches.get(i);
+    v.fromBufferAttribute(rest, i).sub(origin);
+    const x = v.dot(tangent),
+      y = v.dot(along) - slope * v.dot(patch.normal);
+    const side = x < 0 ? -1 : 1,
+      phase = 51 * y + 15 * x + side;
+    const lobe = 0.5 + 0.5 * Math.sin(phase + 0.52 * Math.sin(91 * y));
+    const tip = Math.max(0, 1 - (y / cut.length) ** 2);
+    const rng = createRng(i + index * 911 + p.index * 43);
+    const size = (foam ? 0.049 : 0.086) * (0.41 + 0.59 * tip) * (0.38 + 0.87 * lobe + 0.19 * rng());
+    const u = uv?.getX(i) ?? 0,
+      t = uv?.getY(i) ?? 0,
+      offset = colors.length / 3;
+    for (let k = 0; k < curl.length; k++) {
+      const f = light[k] * (0.89 + 0.17 * rng());
+      colors.push(skin.r * f, skin.g * f, skin.b * f);
+      tex.push(u + side * size * k * 0.12, t + size * k * 0.05);
+    }
+    if (stuffed)
+      for (let k = 0; k < depth.length; k++) {
+        const c = k < 3 ? wool : core,
+          f = shade[k] * (0.79 + 0.35 * rng());
+        colors.push(c.r * f, c.g * f, c.b * f);
+        tex.push(0, 0);
+      }
+    const s = {
+      i,
+      x,
+      y,
+      side,
+      offset,
+      size,
+      loft: (foam ? 0.013 : 0.028) * (0.52 + lobe),
+      sin: Math.sin(phase),
+      cos: Math.cos(phase),
+      back: patch.layer ? i >= patch.layer : normal.getY(i) < 0,
+    };
+    stitches.set(i, s);
+    if (s.back) reverse.push(s);
+    return s;
+  }
+  function connect(list, i, j, rows) {
+    for (let k = 1; k < rows; k++, i++, j++) list.push(i, j, i + 1, i + 1, j, j + 1);
+  }
+  for (const edge of rim.values())
+    if (edge.index === index) {
+      const i = stitchAt(edge.a).offset,
+        j = stitchAt(edge.b).offset;
+      connect(yarn, i, j, curl.length);
+      if (stuffed) connect(fill, i + curl.length, j + curl.length, depth.length);
+    }
+  const roots = Array.from(stitches.values());
+  if (stuffed)
+    for (const s of roots)
+      if (!s.back) {
+        // Do not stitch across a missing bank after a crossing cut.
+        let best = 0.087 ** 2;
+        for (const r of reverse) {
+          const d = (s.x - r.x) ** 2 + (s.y - r.y) ** 2;
+          if (d < best) {
+            best = d;
+            s.other = r.i;
+          }
+        }
+      }
+  return (attr, age, kick) => {
+    const open = T.MathUtils.smoothstep(age, 0, 0.15);
+    const sin = kick * Math.sin(57 * age),
+      cos = kick * Math.cos(57 * age);
+    for (const s of roots) {
+      a.fromBufferAttribute(position, s.i);
+      n.fromBufferAttribute(normal, s.i);
+      const flick = sin * s.cos + cos * s.sin;
+      const roll = s.size * (0.48 + 0.52 * open + 0.35 * flick),
+        drag = s.size * (0.22 + 0.38 * open + 0.23 * flick);
+      let k = s.offset;
+      for (let j = 0; j < curl.length; j++) {
+        v.copy(a)
+          .addScaledVector(n, roll * curl[j])
+          .addScaledVector(tangent, s.side * roll * turn[j])
+          .addScaledVector(along, (-drag * j) / (curl.length - 1));
+        attr.setXYZ(k++, v.x, v.y, v.z);
+      }
+      if (!stuffed) continue;
+      if (s.other !== undefined) b.fromBufferAttribute(position, s.other);
+      else b.copy(a).addScaledVector(n, s.back ? -0.018 : foam ? -0.065 : -0.038);
+      for (let j = 0; j < depth.length; j++) {
+        const crown = j === 1 ? 1 : j === 2 ? 0.41 : 0;
+        const bulge = j === 0 || j === depth.length - 1 ? 0 : j === 2 ? 1 : j === 4 ? 0.44 : 0.67;
+        v.lerpVectors(a, b, depth[j])
+          .addScaledVector(n, crown * s.loft * (open + 0.36 * flick))
+          .addScaledVector(tangent, -s.side * bulge * (0.008 + s.loft * 0.61));
+        attr.setXYZ(k++, v.x, v.y, v.z);
+      }
+    }
+  };
+}
+
+// The winding of the last intact face points each strip into the cut. The
+// backing follows the two live endpoints, even when the blanket turns over.
+// Neither the pulled yarn nor the batting spans the hole after it snaps.
+function shreds(p, patch, rim, fibreMaterial) {
+  const { position, normal, fibreRest: rest, uv } = p.mesh.geometry.attributes;
+  const down = p.weave === 'down',
+    stuffed = down || p.weave === 'foam';
+  const { cut, stage, index } = patch,
+    skin = p.mesh.material;
+  const scraps = [],
+    colors = [],
+    tex = [],
+    yarn = [],
+    fill = [];
+  const color = new T.Color(),
+    a = new T.Vector3(),
+    b = new T.Vector3(),
+    n = new T.Vector3();
+  const edge = new T.Vector3(),
+    inside = new T.Vector3(),
+    v = new T.Vector3();
+  function strip(list, i) {
+    for (let j = i; j < i + 6; j += 2) list.push(j, j + 1, j + 2, j + 2, j + 1, j + 3);
+  }
+  for (const [key, bank] of rim) {
+    if (bank.index !== index) continue;
+    const { a: i, b: j } = bank,
+      rng = createRng(key + p.index * 911 + index * 131);
+    const length = a.fromBufferAttribute(rest, i).distanceTo(b.fromBufferAttribute(rest, j));
+    const count = Math.min(6, Math.max(1, Math.round(length * 96)));
+    const offset = colors.length / 3,
+      phase = rng() * 6.28;
+    const release = 0.008 + 0.058 * rng(),
+      width = Math.min(0.48 * cut.width, 0.007 + 0.003 * stage + 0.009 * rng());
+    const crest = (down ? 0.033 : 0.012) * (0.35 + rng()) * (0.86 + 0.14 * stage);
+    const depth = (down ? 0.045 : 0.088) * (0.6 + 0.4 * rng());
+    scraps.push({
+      i,
+      j,
+      offset,
+      sin: Math.sin(phase),
+      cos: Math.cos(phase),
+      release,
+      width,
+      crest,
+      depth,
+      count,
+      curl: rng() - 0.5,
+    });
+    for (let k = 0; k < count; k++) {
+      strip(yarn, colors.length / 3);
+      color.copy(skin.color).multiplyScalar(0.48 + 0.75 * rng());
+      const u = uv?.getX(i) ?? 0,
+        t = uv?.getY(i) ?? 0;
+      for (let m = 0; m < 8; m++) {
+        tex.push(u, t);
+        colors.push(color.r, color.g, color.b);
+      }
+    }
+    if (stuffed && !cut.bed) {
+      strip(fill, colors.length / 3);
+      color.setHex(down ? 0xfff5dc : 0xe6b974).multiplyScalar(0.72 + 0.35 * rng());
+      for (const light of [0.27, 0.96, 0.63, 0.095])
+        for (let k = 0; k < 2; k++) {
+          colors.push(color.r * light, color.g * light, color.b * light);
+          tex.push(0, 0);
+        }
+    }
+  }
+  if (!scraps.length) return;
+  const banks = cut.bed && cutBanks(p, patch, rim, colors, tex, yarn, fill);
+  const geometry = new T.BufferGeometry(),
+    materials = [fibreMaterial(skin.map)];
+  const attr = new T.BufferAttribute(new Float32Array(colors.length), 3).setUsage(T.DynamicDrawUsage);
+  geometry.setAttribute('position', attr);
+  geometry.setAttribute('color', new T.Float32BufferAttribute(colors, 3));
+  geometry.setAttribute('uv', new T.Float32BufferAttribute(tex, 2));
+  geometry.setIndex(stuffed ? yarn.concat(fill) : yarn);
+  geometry.addGroup(0, yarn.length, 0);
+  if (stuffed) {
+    geometry.addGroup(yarn.length, fill.length, 1);
+    materials.push(fibreMaterial());
+  }
+  const mesh = new T.Mesh(geometry, materials);
+  mesh.frustumCulled = false;
+  mesh.castShadow = mesh.receiveShadow = true;
+  p.mesh.add(mesh);
+  function draw(age) {
+    const kick = Math.exp(-age * 7),
+      wave = kick * Math.sin(62 * age),
+      lag = kick * Math.cos(62 * age);
+    for (const { i, j, offset, sin, cos, release, width, crest, depth, count, curl } of scraps) {
+      a.fromBufferAttribute(position, i);
+      b.fromBufferAttribute(position, j);
+      edge.subVectors(b, a).normalize();
+      n.fromBufferAttribute(normal, i).add(v.fromBufferAttribute(normal, j)).normalize();
+      inside.crossVectors(edge, n).normalize();
+      const snap = T.MathUtils.smoothstep(age - release, 0, 0.041);
+      const flick = wave * cos + lag * sin;
+      let k = offset;
+      for (let f = 0; f < count; f++) {
+        const wide = f === 0 && curl > 0.22;
+        const run = wide ? 0.047 : 0.015 + 0.024 * Math.abs(curl * 2),
+          fan = 0.5 + curl - f / count;
+        for (let m = 0; m < 4; m++) {
+          const t = m / 3,
+            r = (wide ? 0.0055 : 0.0014) * (1 - 0.84 * t);
+          v.lerpVectors(a, b, (f + 0.5) / count)
+            .addScaledVector(inside, t * ((1 - snap) * cut.width + snap * (0.006 + fan * 0.019)))
+            .addScaledVector(n, t * snap * (run * (1.59 - 0.97 * t) + 0.033 * flick))
+            .addScaledVector(edge, t * snap * (0.034 * fan + 0.016 * flick));
+          v.y -= snap * 0.017 * t * t;
+          v.addScaledVector(edge, -r);
+          attr.setXYZ(k++, v.x, v.y, v.z);
+          v.addScaledVector(edge, 2 * r);
+          attr.setXYZ(k++, v.x, v.y, v.z);
+        }
+      }
+      if (!stuffed || banks) continue;
+      const bloom = T.MathUtils.smoothstep(age, release, 0.18 + release);
+      for (let m = 0; m < 4; m++) {
+        const x = m === 0 ? 0 : width * (0.4 + 0.6 * bloom) * (m === 1 ? 0.62 : m === 2 ? 1 : 0.46);
+        const y = m === 0 ? 0 : m === 1 ? crest * (bloom + flick * 0.38) : -(m === 2 ? 0.29 : 1) * depth;
+        v.copy(a).addScaledVector(inside, x).addScaledVector(n, y);
+        attr.setXYZ(k++, v.x, v.y, v.z);
+        v.copy(b).addScaledVector(inside, x).addScaledVector(n, y);
+        attr.setXYZ(k++, v.x, v.y, v.z);
+      }
+    }
+    if (banks) banks(attr, age, kick);
+    attr.needsUpdate = true;
+  }
+  return {
+    patch,
+    draw,
+    dispose() {
+      mesh.removeFromParent();
+      geometry.dispose();
+    },
+  };
 }
 
 // Short strips sewn to actual vertices at the torn lip. The root follows the
@@ -225,8 +589,7 @@ function threads(p, patch, indices) {
   }
   for (let i = 0; i < count; i++) {
     const y = (cut ? 1.86 : 1.28) * ((i + 0.12 + 0.76 * rng()) / count - 0.5);
-    const release =
-      cut?.tool === 'saw' ? (0.045 * i) / count : (terry ? 0.13 : 0.077) + ((terry ? 0.27 : 0.19) * i) / count;
+    const release = (terry ? 0.13 : 0.077) + ((terry ? 0.27 : 0.19) * i) / count;
     const first = roots.length,
       run = y * radius;
     const ripple = cut ? 0 : 0.029 * Math.sin(17 * y) * radius;
@@ -475,7 +838,29 @@ function threads(p, patch, indices) {
   };
 }
 
-function panel(p, drapes) {
+// Sample the travelling tooth impulse at 240 Hz of propagation delay, not
+// once per vertex per frame. Thousands of stitches share these few phases.
+const delayRate = 240;
+function sawResponse(w, age, tail, lift) {
+  const { chain, tangent, normal, response } = w;
+  for (let j = 0; j < response.length; j += 6) {
+    const t = age - j / (6 * delayRate);
+    if (t <= 0) break;
+    const decay = Math.exp((-t * 9.2) / tail),
+      tooth = t * 56;
+    const jump = decay * lift * (0.84 * Math.sin(tooth) + 0.27 * Math.sin(2.47 * tooth));
+    const pull = decay * 0.53 * Math.sin(tooth * 0.78),
+      shear = decay * 0.22 * Math.sin(1.76 * tooth);
+    response[j] = normal.x * jump + chain.x * pull;
+    response[j + 1] = normal.y * jump + chain.y * pull;
+    response[j + 2] = normal.z * jump + chain.z * pull;
+    response[j + 3] = tangent.x * shear;
+    response[j + 4] = tangent.y * shear;
+    response[j + 5] = tangent.z * shear;
+  }
+}
+
+function panel(p, drapes, fibreMaterial) {
   // The moulded seat has a dense rounded edge but only a few long triangles
   // across the centre. Refine the closed skin once, never the rigid body.
   let g = p.mesh.geometry;
@@ -497,6 +882,7 @@ function panel(p, drapes) {
   g.setAttribute('position', position);
   const settled = position.array.slice(),
     trim = new Map(),
+    rim = new Map(),
     waves = [];
   const original = g.index;
   let torn = false,
@@ -536,80 +922,138 @@ function panel(p, drapes) {
   g.boundingSphere.radius += limit;
   function apply(patch, time, primary) {
     const { origin, normal, along, tangent, stage, radius, cut } = patch;
-    const spread = (cut ? radius + 0.09 : foam ? 0.32 : p.drape && p.study && sheet ? 0.32 : 0.53) * width;
-    const amplitude = (foam ? 0.061 : sheet ? 0.112 : 0.087) * kick * (cut?.kick ?? 1);
+    const saw = cut?.tool === 'saw';
+    if (saw && !primary && time === undefined) return;
+    const spread = saw
+      ? radius + 0.16 * width
+      : (cut ? radius + 0.09 : foam ? 0.32 : p.drape && p.study && sheet ? 0.32 : 0.53) * width;
+    const amplitude =
+      (foam ? 0.061 : sheet ? 0.112 : 0.087) * kick * (cut?.kick ?? 1) * (saw && !primary ? 0.46 : 1);
     const indices = [],
       delays = [],
       weights = [],
       folds = [];
+    const bed = primary && cut?.bed,
+      marks = bed && new Uint8Array(rest.count);
+    const spread2 = spread * spread;
+    let samples = 0;
     for (let i = 0; i < rest.count; i++) {
       base.fromBufferAttribute(rest, i);
       v.subVectors(base, origin);
       const d = v.lengthSq();
-      if (d >= spread * spread) continue;
-      const r = Math.sqrt(d),
-        x = v.dot(tangent),
-        y = v.dot(along),
-        z = v.dot(normal);
-      const falloff = (1 - d / (spread * spread)) ** 2;
+      if (!bed && d >= spread2) continue;
+      const x = v.dot(tangent),
+        z = v.dot(normal),
+        y = v.dot(along) - (bed ? z * patch.slope : 0);
+      if (bed) {
+        // Follow the same projected path through the reverse skin, even
+        // beyond the radius of the impact wave on a shallow approach.
+        if (Math.abs(z) < patch.depth && cut.distanceSq(x, y) < 1) marks[i] = 1;
+        else if (d < 0.25 ** 2 && base.distanceToSquared(patch.contact) < 0.15 ** 2) marks[i] = 2;
+        if (d >= spread2) continue;
+      }
+      const falloff = (1 - d / spread2) ** 2;
       const fold = Math.sin(47 * x + 4 * Math.sin(13 * y) + 9 * z) * Math.sin(27 * y + 13 * x);
       const pressure = Math.exp(-d / (foam ? 0.013 : 0.028));
-      const across = cut ? x - cut.axis(y) : x + 0.26 * y;
-      const lip = primary
-        ? Math.exp(
-            -(
-              (Math.abs(across) - (cut?.width ?? 0.23 * radius)) ** 2 / 0.00075 +
-              (y * y) / (radius * radius) +
-              (z * z) / 0.006
-            ),
-          )
-        : 0;
-      // Approach the new resting fold, not an additional translation per hit.
-      // Otherwise the lips eventually cross over the opening and seal it again.
-      const open = patch.open && primary;
-      const pit =
-        !open && foam && primary && p.study && stage >= 2
-          ? Math.exp(-((x * x) / 0.0013 + (y * y) / 0.006 + (z * z) / 0.0016)) * 0.021
+      // A pulse underneath a saw cut shakes the backing without making a
+      // second crease. Only evaluate the tooth profile on the struck layer.
+      if (!saw || primary) {
+        const across = cut ? x - cut.axis(y) : x + 0.26 * y;
+        const run2 = (y * y) / (radius * radius);
+        const bank = bed ? cut.width * Math.sqrt(Math.max(0, 1 - run2)) : (cut?.width ?? 0.23 * radius);
+        const lip = primary
+          ? Math.exp(-((Math.abs(across) - bank) ** 2 / (bed ? 0.0036 : 0.00075) + run2 + (z * z) / 0.006))
           : 0;
-      const sink = open ? 0.004 : foam ? (p.study ? 0.008 : 0.014) * stage + pit : 0.016 + stage * 0.005;
-      shift
-        .fromArray(settled, i * 3)
-        .sub(base)
-        .multiplyScalar(1 - falloff);
-      const snag = cut?.tool === 'pry' && across > 0,
-        stress = cut?.kick ?? 1;
-      shift.addScaledVector(
-        normal,
-        snag ? 0.045 * lip : stress * (-sink * pressure + 0.003 * stage * lip + falloff * fold * (foam ? 0.002 : 0.012)),
-      );
-      const pull = open ? 0.013 * Math.tanh(across * 67) : -0.085 * x;
-      shift.addScaledVector(tangent, stress * falloff * ((foam ? 0.003 : 0.006) * fold + pull));
-      shift.y -= stress * falloff * (1 - Math.abs(normal.y)) * (sheet ? 0.018 : 0.004);
-      shift.clampLength(0, foam ? 0.066 : 0.074).add(base);
-      shift.y = Math.max(floorAt(base.y), shift.y);
-      shift.toArray(settled, i * 3);
+        shift
+          .fromArray(settled, i * 3)
+          .sub(base)
+          .multiplyScalar(1 - falloff);
+        if (saw) {
+          const pull = bed
+            ? bed.pull + 0.004 * stage
+            : sheet && p.role !== 'bedding'
+              ? 0.003 + 0.004 * stage
+              : 0.019 + 0.004 * stage;
+          const ridge = bed && !foam ? 0.033 + 0.024 * fold : 0.014 + 0.011 * fold;
+          shift
+            .addScaledVector(tangent, Math.tanh(across * 84) * pull * lip)
+            .addScaledVector(normal, lip * (ridge + 0.004 * stage) - 0.009 * pressure)
+            .addScaledVector(along, lip * (bed ? -0.024 - 0.017 * fold : 0.013 + 0.009 * fold));
+        } else {
+          const open = patch.open && primary;
+          const pit =
+            !open && foam && primary && p.study && stage >= 2
+              ? Math.exp(-((x * x) / 0.0013 + (y * y) / 0.006 + (z * z) / 0.0016)) * 0.021
+              : 0;
+          const sink = open ? 0.004 : foam ? (p.study ? 0.008 : 0.014) * stage + pit : 0.016 + stage * 0.005;
+          const snag = cut?.tool === 'pry' && across > 0,
+            stress = cut?.kick ?? 1;
+          shift.addScaledVector(
+            normal,
+            snag
+              ? 0.045 * lip
+              : stress * (-sink * pressure + 0.003 * stage * lip + falloff * fold * (foam ? 0.002 : 0.012)),
+          );
+          const pull = open ? 0.013 * Math.tanh(across * 67) : -0.085 * x;
+          shift.addScaledVector(tangent, stress * falloff * ((foam ? 0.003 : 0.006) * fold + pull));
+          shift.y -= stress * falloff * (1 - Math.abs(normal.y)) * (sheet ? 0.018 : 0.004);
+        }
+        const max = foam ? 0.066 : 0.074;
+        if (shift.lengthSq() > max * max) shift.setLength(max);
+        shift.add(base);
+        shift.y = Math.max(floorAt(base.y), shift.y);
+        shift.toArray(settled, i * 3);
+      }
+      if (time === undefined && bed) continue;
       indices.push(i);
-      delays.push(r / (foam ? 3.3 : 1.92));
+      const delay = Math.sqrt(d) / (saw ? 4.1 : foam ? 3.3 : 1.92);
+      if (saw) {
+        const k = 6 * Math.round(delay * delayRate);
+        delays.push(k);
+        samples = Math.max(samples, k + 6);
+      } else delays.push(delay);
       weights.push(falloff * amplitude * (0.62 + 0.38 * pressure + 0.19 * fold));
       folds.push(fold);
     }
-    if (!indices.length) return;
+    if (!indices.length && !bed) return;
     if (primary) {
       if (patch.open) {
         if (!torn) {
           g.setIndex(original.clone());
           torn = true;
         }
-        slit(p, patch, indices);
+        const changed = slit(p, patch, indices, rim, marks);
+        if (changed)
+          for (const index of changed) {
+            const old = trim.get(index),
+              fresh = index === patch.index;
+            const tuft = shreds(p, fresh ? patch : old.patch, rim, fibreMaterial);
+            old?.dispose();
+            if (tuft) {
+              tuft.time = fresh ? time : old.time;
+              trim.set(index, tuft);
+            } else trim.delete(index);
+          }
       }
-      if (stage >= 2 || cut) {
+      if (!saw && (stage >= 2 || cut)) {
         trim.get(patch.index)?.dispose();
         const tuft = threads(p, patch, indices);
         tuft.time = time;
         trim.set(patch.index, tuft);
       }
     }
-    if (time !== undefined) waves.push({ time, normal, tangent, indices, delays, weights, folds });
+    if (time !== undefined && indices.length)
+      waves.push({
+        time,
+        normal,
+        tangent,
+        chain: saw && along,
+        indices,
+        delays,
+        weights,
+        folds,
+        response: saw && new Float32Array(samples),
+      });
   }
   function hook(n, restore) {
     const index = -1 - n.x;
@@ -632,24 +1076,40 @@ function panel(p, drapes) {
     lastTime = now;
     position.array.set(settled);
     for (let w = waves.length - 1; w >= 0; w--) {
-      const { time, normal, tangent, indices, delays, weights, folds } = waves[w];
+      const { time, normal, tangent, chain, indices, delays, weights, folds, response } = waves[w];
       const age = now - time;
-      if (age > 1.64 * tail) {
+      if (age > (chain ? 0.82 : 1.64) * tail) {
         waves.splice(w, 1);
         continue;
       }
+      if (chain) sawResponse(waves[w], age, tail, lift);
       for (let j = 0; j < indices.length; j++) {
-        const t = age - delays[j];
-        if (t <= 0) continue;
-        const i = indices[j],
-          decay = weights[j] * Math.exp((-t * (foam ? 8.2 : 4.4)) / tail);
-        const phase = t * tempo * (foam ? 29 : 18) + folds[j] * t * 3;
-        v.fromBufferAttribute(position, i).sub(base.fromBufferAttribute(rest, i));
-        v.addScaledVector(
-          normal,
-          -decay * lift * (Math.sin(phase) + echo * 0.17 * Math.sin(phase * 2.37)),
-        ).addScaledVector(tangent, 0.15 * decay * Math.sin(1.44 * phase));
-        v.clampLength(0, limit).add(base);
+        const i = indices[j];
+        if (chain) {
+          const k = delays[j],
+            weight = weights[j],
+            fold = folds[j];
+          if (k >= age * 6 * delayRate) continue;
+          v.set(
+            response[k] + response[k + 3] * fold,
+            response[k + 1] + response[k + 4] * fold,
+            response[k + 2] + response[k + 5] * fold,
+          )
+            .multiplyScalar(weight)
+            .add(base.fromBufferAttribute(position, i))
+            .sub(base.fromBufferAttribute(rest, i));
+        } else {
+          const t = age - delays[j];
+          if (t <= 0) continue;
+          const decay = weights[j] * Math.exp((-t * (foam ? 8.2 : 4.4)) / tail);
+          const phase = t * tempo * (foam ? 29 : 18) + folds[j] * t * 3;
+          v.fromBufferAttribute(position, i)
+            .sub(base.fromBufferAttribute(rest, i))
+            .addScaledVector(normal, -decay * lift * (Math.sin(phase) + echo * 0.17 * Math.sin(phase * 2.37)))
+            .addScaledVector(tangent, 0.15 * decay * Math.sin(1.44 * phase));
+        }
+        if (v.lengthSq() > limit * limit) v.setLength(limit);
+        v.add(base);
         position.setXYZ(i, v.x, Math.max(floorAt(base.y), v.y), v.z);
       }
     }
@@ -667,9 +1127,10 @@ function panel(p, drapes) {
     if (p.drape || slip) g.boundingBox.getBoundingSphere(g.boundingSphere);
     let pulling = false;
     for (const tuft of trim.values()) {
+      const bed = tuft.patch?.cut.bed;
       const age = tuft.time === undefined ? 2 : Math.min(2, now - tuft.time);
-      tuft.draw(age);
-      if (age < 1.64) pulling = true;
+      tuft.draw(bed ? Math.min(0.79, age) : age);
+      if (age < (bed ? 0.79 : 1.64)) pulling = true;
     }
     return pulling || waves.length > 0 || (!!slip && now - slip.time < 0.56);
   }
@@ -683,6 +1144,7 @@ function panel(p, drapes) {
   function clear() {
     for (const tuft of trim.values()) tuft.dispose();
     trim.clear();
+    rim.clear();
     waves.length = 0;
     slip = null;
     rewind = null;
@@ -735,15 +1197,38 @@ export function createTextiles(parts) {
         active.add(cloth);
       }
   };
+  // Cuts own their strips, not their finishes. Keep the two shader variants
+  // alive across recuts and undo, with a separate binding per fabric print.
+  const fibres = new Map();
+  function fibreMaterial(map = null) {
+    if (!fibres.has(map))
+      fibres.set(
+        map,
+        new T.MeshStandardMaterial({
+          map,
+          vertexColors: true,
+          side: T.DoubleSide,
+          roughness: 0.98,
+          flatShading: true,
+        }),
+      );
+    return fibres.get(map);
+  }
+  function prime(variants, triangle) {
+    const printed = soft.find((p) => p.mesh.material.map);
+    if (printed) variants.add(new T.Mesh(triangle, fibreMaterial(printed.mesh.material.map)));
+    variants.add(new T.Mesh(triangle, fibreMaterial()));
+  }
   function redraw(p) {
-    if (!panels.has(p)) panels.set(p, p.weave === 'pile' ? createRug(p) : panel(p, drapes));
+    if (!panels.has(p)) panels.set(p, p.weave === 'pile' ? createRug(p) : panel(p, drapes, fibreMaterial));
     const cloth = panels.get(p);
     active.add(cloth);
     return cloth;
   }
-  // Bind the two-skin grids before the first draw. A first grab should
-  // only update their streams, not change the driver's vertex layout.
-  for (const p of soft) if (drapes.vertices(p)) panels.set(p, panel(p, drapes));
+  // Even the first touch of the cover moves the mattress. Refine its skin
+  // alongside the two-skin grids before uploading their vertex streams.
+  for (const p of soft)
+    if (drapes.vertices(p) || p.role === 'mattress') panels.set(p, panel(p, drapes, fibreMaterial));
   // The authored pleats already dip into the cushion. Publish a fitted
   // query/render skin before the first hit, without changing pattern space.
   for (const p of soft)
@@ -760,38 +1245,74 @@ export function createTextiles(parts) {
       if (q.role === 'garment' && !q.drape && q.parent === parent) redraw(q).slide(seat, time);
   }
   function hit(p, h, time) {
-    const { origin, normal, index } = h.seam;
+    const { origin, index } = h.seam;
     const stage = Math.min(h.textileLoad ?? h.stage + (p.study && h.tool === 'mallet' ? 1 : 0), 5);
     if (p.study) {
       if (p.role === 'dishRag' && !wet.has(p)) {
         wet.add(p);
         h.wetRag = true;
       }
-      if (p.weave === 'sheet' || p.weave === 'pile') h.scatter = stage > 1 ? Math.min(12, stage * 3) : 0;
-      else if (stage > 1) h.scatter = Math.min(14, stage * 3);
+      if (h.tool !== 'saw') {
+        if (p.weave === 'sheet' || p.weave === 'pile') h.scatter = stage > 1 ? Math.min(12, stage * 3) : 0;
+        else if (stage > 1) h.scatter = Math.min(14, stage * 3);
+      }
     }
     const narrow =
       p.study &&
       (p.role === 'bathTowel' || p.role === 'sock' || p.role === 'faceCloth' || p.role === 'foldedTowel');
-    const cut = opening(h.tool, stage, narrow);
+    const cut = opening(h.tool, stage, narrow, p),
+      saw = h.tool === 'saw';
+    const feed =
+      saw &&
+      h.inward &&
+      (h.seam.feed ??= h.inward.clone().transformDirection(p.mesh.matrixWorld.clone().invert()));
     if (p.weave === 'pile') {
-      redraw(p).apply({ origin, index, stage, cut }, time);
+      redraw(p).apply({ origin, index, stage, cut, feed }, time);
       return;
     }
+    // A wrinkle can face sideways even on a level mattress. Project all
+    // three cuts through a common deck plane, not each fold's face normal.
+    const normal =
+      cut?.bed && feed && Math.abs(feed.y) > 0.24 ? new T.Vector3(0, -Math.sign(feed.y), 0) : h.seam.normal;
     const tangent = new T.Vector3()
       .crossVectors(normal, Math.abs(normal.y) > 0.91 ? new T.Vector3(1, 0, 0) : new T.Vector3(0, 1, 0))
       .normalize();
+    const along = new T.Vector3().crossVectors(normal, tangent);
+    let slope = 0;
+    // Carry the bar's oblique path through the reverse skin, not vertically
+    // beneath the entry wound. Freeze the first approach for replay and growth.
+    if (feed) {
+      const dot = feed.dot(normal);
+      if (Math.abs(dot) < 0.995) {
+        along.copy(feed).addScaledVector(normal, -dot).normalize();
+        tangent.crossVectors(along, normal);
+        slope = feed.dot(along) / (Math.sign(dot || -1) * Math.max(cut.bed ? 0.24 : 0.4, Math.abs(dot)));
+      }
+    }
     const open = p.study ? p.drape && stage >= 2 : p.weave === 'sheet' && stage >= 4;
     const depth =
-      p.role === 'duvet' ? 0.25 : p.role === 'foldedTowel' ? 0.009 : p.drape && p.study ? 0.019 : 0.065;
+      saw && (p.weave === 'down' || p.weave === 'foam')
+        ? 0.29
+        : saw && p.role === 'bedding'
+          ? 0.095
+          : p.role === 'duvet'
+            ? 0.25
+            : p.role === 'foldedTowel'
+              ? 0.009
+              : p.drape && p.study
+                ? 0.019
+                : 0.065;
     const patch = {
       origin,
       normal,
       index,
       tangent,
-      along: new T.Vector3().crossVectors(normal, tangent),
+      along,
+      slope,
+      contact: h.localPoint,
       stage,
       cut,
+      layer: drapes.layer(p),
       radius: cut?.length ?? seamRadius(stage) * (narrow ? 0.57 : 1),
       depth,
       open: !!cut || open,
@@ -834,5 +1355,5 @@ export function createTextiles(parts) {
     active.clear();
     for (const cloth of panels.values()) cloth.clear();
   }
-  return { hit, tick, clear, drapes, shake };
+  return { hit, tick, clear, drapes, shake, prime };
 }

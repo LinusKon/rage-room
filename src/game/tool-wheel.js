@@ -1,4 +1,6 @@
 import './tool-wheel.css';
+import { lockPointer } from './pause.js';
+import { createSprayWheel, sectorIndex } from './spray-wheel.js';
 
 // The icon cutouts use the same glass as the dial, even over a bright window.
 const tools = [
@@ -58,7 +60,7 @@ const tools = [
   {
     id: 'spray',
     name: 'Spray paint',
-    effect: 'Hold to paint',
+    effect: 'E · Color & cap',
     icon: `
     <g transform="translate(2 4) scale(.94) rotate(-12 28 32)">
       <path d="M24 4h9v7h-9Zm-2 9h12l5 6H17Zm-6 8h24v34H16Zm5 6v2h14v-2Zm0 5v2h8v-2Zm-5 25h24l-2 3H18Z"/>
@@ -79,13 +81,13 @@ function sector({ id, name, effect, icon }, i) {
   </g>`;
 }
 
-export function createToolWheel({ stage, canvas, enabled, openChange, select }) {
+export function createToolWheel({ stage, canvas, enabled, openChange, select, can, applySpray }) {
   stage.insertAdjacentHTML(
     'beforeend',
     `
-    <button type="button" id="tool-toggle" class="glass" aria-haspopup="dialog" aria-expanded="false" aria-controls="tool-wheel" aria-keyshortcuts="Q" title="Hold Q or press 1–6 to switch tools">
+    <div id="tool-dock"><button type="button" id="tool-toggle" class="glass" aria-haspopup="dialog" aria-expanded="false" aria-controls="tool-wheel" aria-keyshortcuts="Q" title="Hold Q or press 1–6 to switch tools">
       <kbd>Q</kbd><svg class="tool-icon" aria-hidden="true" viewBox="0 0 64 64"></svg><span></span>
-    </button>
+    </button></div>
     <div id="tool-wheel" role="dialog" aria-label="Choose a tool" aria-modal="true" hidden>
       <div class="tool-dial">
         <div id="tool-options" role="listbox" tabindex="0" aria-label="Tools" aria-describedby="tool-hint">
@@ -111,53 +113,70 @@ export function createToolWheel({ stage, canvas, enabled, openChange, select }) 
     name = q('#tool-name'),
     effect = q('#tool-effect'),
     needle = q('#tool-needle');
+  const dial = q('.tool-dial'),
+    paint = createSprayWheel(q('#tool-dock'), wheel, can, applySpray, cancel);
+  let painting = false;
   const options = tools.map(({ id }) => q(`#tool-${id}`));
-  const locked = () => document.pointerLockElement === canvas;
   let selected = 0,
     active,
-    held = false,
-    relativePress = false,
+    held = null,
     x = 0,
     y = 0;
 
   function badge() {
     const tool = tools[selected];
     toggle.dataset.tool = tool.id;
+    paint.toggle.hidden = tool.id !== 'spray';
     toggle.querySelector('svg').innerHTML = tool.icon;
     toggle.querySelector('span').textContent = tool.name;
     toggle.setAttribute('aria-label', `Change tool. Current tool: ${tool.name}`);
   }
   badge();
   function preview(i) {
-    if (i === active) return;
+    if (i === active && i >= 0) return;
     options[active]?.setAttribute('aria-selected', 'false');
     active = i;
-    const tool = tools[i];
-    options[i].setAttribute('aria-selected', 'true');
-    list.setAttribute('aria-activedescendant', options[i].id);
+    const tool = tools[i] ?? tools[selected];
     name.textContent = tool.name;
     effect.textContent = tool.effect;
+    needle.style.display = i < 0 ? 'none' : '';
+    if (i < 0) {
+      list.removeAttribute('aria-activedescendant');
+      return;
+    }
+    options[i].setAttribute('aria-selected', 'true');
+    list.setAttribute('aria-activedescendant', options[i].id);
     needle.setAttribute('transform', `rotate(${60 * i})`);
   }
-  function show(hold) {
-    if (!enabled()) return;
-    held = hold;
-    relativePress = false;
+  function show(key, colors = false) {
+    if (!enabled() || !wheel.hidden) return;
+    painting = colors;
+    dial.hidden = painting;
+    wheel.setAttribute('aria-label', painting ? 'Choose paint and cap' : 'Choose a tool');
+    held = key;
     x = y = 0;
-    hint.textContent = held ? 'Release Q' : 'Choose a tool';
-    wheel.classList.toggle('relative', held || locked());
-    preview(selected);
-    if (wheel.hidden) {
-      stage.classList.add('choosing-tool');
-      wheel.hidden = false;
-      toggle.setAttribute('aria-expanded', 'true');
-      openChange(true);
+    wheel.classList.toggle('relative', !!held);
+    stage.classList.add('choosing-tool');
+    wheel.hidden = false;
+    openChange(true);
+    if (held) lockPointer(canvas);
+    if (painting) {
+      paint.show(!!held);
+      return;
     }
+    toggle.setAttribute('aria-expanded', 'true');
+    hint.textContent = held ? 'Release Q' : 'Choose a tool';
+    dismiss.hidden = !!held;
+    preview(held ? -1 : selected);
     list.focus({ preventScroll: true });
   }
   function cancel() {
     if (wheel.hidden) return;
-    held = false;
+    if (painting) {
+      paint.hide();
+      painting = false;
+    }
+    held = null;
     wheel.hidden = true;
     stage.classList.remove('choosing-tool');
     toggle.setAttribute('aria-expanded', 'false');
@@ -170,7 +189,7 @@ export function createToolWheel({ stage, canvas, enabled, openChange, select }) 
       return;
     }
     cancel();
-    if (i === selected) return;
+    if (i < 0 || i === selected) return;
     selected = i;
     badge();
     select(tools[i].id);
@@ -182,49 +201,54 @@ export function createToolWheel({ stage, canvas, enabled, openChange, select }) 
     e.preventDefault();
     e.stopImmediatePropagation();
   }
-  function aim(e) {
-    if (!enabled()) {
-      cancel();
-      return;
+  function steer(e) {
+    if (e.pointerType === 'touch' || (!e.movementX && !e.movementY)) return;
+    // A short virtual stick, independent of the rendered diameter and OS cursor.
+    // Limit its reach so even a long flick can be reversed with a short motion.
+    const dead = 14,
+      outer = 60,
+      limit = 90;
+    const centered = x * x + y * y < dead * dead;
+    x += e.movementX;
+    y += e.movementY;
+    const r = Math.hypot(x, y);
+    if (centered && r < dead) return; // Tiny mouse movements must not clear an arrow choice.
+    if (r > limit) {
+      x *= limit / r;
+      y *= limit / r;
     }
-    if (e.pointerType !== 'touch' && (held || locked())) {
-      // Start at the hub regardless of cursor position. Bound the accumulated travel
-      // so one fast flick doesn't require an equally long trip back to change tools.
-      x += e.movementX;
-      y += e.movementY;
-      const r = Math.hypot(x, y);
-      if (r > 90) {
-        x *= 90 / r;
-        y *= 90 / r;
-      }
-      if (r < 14) preview(selected);
-      else preview((Math.round((Math.atan2(x, -y) * 3) / Math.PI) + 6) % 6);
-    } else {
-      const option = e.target.closest('[role=option]');
-      if (option) preview(options.indexOf(option));
-    }
+    if (painting) paint.aim(x, y, r < dead ? -1 : r < outer ? 1 : 0);
+    else preview(r < dead ? -1 : sectorIndex(x, y, tools.length));
   }
-  toggle.addEventListener('click', () => show(false));
+  toggle.addEventListener('click', () => show(null));
+  paint.toggle.addEventListener('click', () => show(null, true));
   for (const event of ['pointerdown', 'pointermove', 'pointerup', 'click', 'contextmenu']) {
     stage.addEventListener(
       event,
       (e) => {
         if (wheel.hidden) return;
         consume(e);
-        if (event === 'pointermove') aim(e);
-        else if (event === 'pointerdown') {
-          relativePress = e.pointerType === 'mouse' && (held || locked());
-          if (!relativePress) aim(e);
-        } else if (event === 'contextmenu') cancel();
-        else if (event === 'click') {
-          // Ignore the release of an action that began before Q was pressed.
-          if (relativePress) equip(active);
-          else if (e.target !== canvas) {
-            const option = e.target.closest('[role=option]');
-            if (option) equip(options.indexOf(option));
-            else cancel();
-          }
+        if (!enabled()) {
+          cancel();
+          return;
         }
+        if (held) {
+          if (event === 'pointermove') steer(e);
+          return;
+        }
+        if (event === 'contextmenu') {
+          cancel();
+          return;
+        }
+        if (painting) {
+          paint.pointer(event, e);
+          return;
+        }
+        const option = e.target.closest('[role=option]');
+        if (event === 'click') {
+          if (option) equip(options.indexOf(option));
+          else if (e.target !== canvas) cancel();
+        } else if (option) preview(options.indexOf(option));
       },
       true,
     );
@@ -232,39 +256,43 @@ export function createToolWheel({ stage, canvas, enabled, openChange, select }) 
   window.addEventListener(
     'keydown',
     (e) => {
-      if (e.ctrlKey || e.altKey || e.metaKey) {
-        cancel();
-        return;
-      }
-      if (!enabled()) {
+      // Leave Escape to the pause handler regardless of listener order.
+      if (e.key === 'Escape' || e.code === 'Escape' || e.ctrlKey || e.altKey || e.metaKey || !enabled()) {
         cancel();
         return;
       }
       const digit = /^(?:Digit|Numpad)([1-6])$/.exec(e.code);
-      if (e.code === 'KeyQ' || digit) {
+      if (digit) {
         consume(e);
-        if (!e.repeat) {
-          if (digit) equip(+digit[1] - 1);
-          else show(true);
-        }
+        if (!e.repeat) equip(+digit[1] - 1);
+        return;
+      }
+      if (e.code === 'KeyQ' || (e.code === 'KeyE' && tools[selected].id === 'spray')) {
+        consume(e);
+        if (!e.repeat) show(e.code, e.code === 'KeyE');
         return;
       }
       if (wheel.hidden) return;
       consume(e);
+      if (held && (e.code === 'Enter' || e.code === 'Space')) return;
+      if (e.code.startsWith('Arrow')) x = y = 0;
+      if (painting) {
+        paint.key(e);
+        return;
+      }
       switch (e.code) {
-        case 'Escape':
-          cancel();
-          break;
         case 'Tab':
-          (document.activeElement === list ? dismiss : list).focus({ preventScroll: true });
+          if (!held) (document.activeElement === list ? dismiss : list).focus({ preventScroll: true });
           break;
         case 'ArrowUp':
         case 'ArrowLeft':
         case 'ArrowDown':
-        case 'ArrowRight':
+        case 'ArrowRight': {
           list.focus({ preventScroll: true });
-          preview((active + (e.code === 'ArrowUp' || e.code === 'ArrowLeft' ? 5 : 1)) % 6);
+          const step = e.code === 'ArrowUp' || e.code === 'ArrowLeft' ? -1 : 1;
+          preview(((active < 0 ? selected : active) + step + tools.length) % tools.length);
           break;
+        }
         case 'Enter':
         case 'Space':
           if (!e.repeat) {
@@ -278,13 +306,19 @@ export function createToolWheel({ stage, canvas, enabled, openChange, select }) 
   window.addEventListener(
     'keyup',
     (e) => {
-      if (!held || e.code !== 'KeyQ') return;
+      if (!held || e.code !== held) return;
       consume(e);
-      equip(active);
+      if (!enabled() || e.ctrlKey || e.altKey || e.metaKey) {
+        cancel();
+        return;
+      }
+      if (painting) paint.commit();
+      else equip(active);
     },
     true,
   );
   window.addEventListener('blur', cancel);
+  window.addEventListener('pagehide', cancel);
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) cancel();
   });

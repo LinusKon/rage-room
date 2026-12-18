@@ -156,6 +156,10 @@ const highlights = `
   }`;
 const composite = `
   uniform sampler2D picture, contacts;
+  #ifdef APARTMENT
+    uniform vec3 shutter;
+    uniform bool travelling;
+  #endif
   void main(){
     vec2 pixel=gl_FragCoord.xy;
     float z=distanceAt(pixel);
@@ -196,6 +200,21 @@ const composite = `
     vec2 uv=pixel/resolution;
     vec3 lit=texture2D(picture,uv).rgb;
     #ifdef APARTMENT
+      // Reproject a short shutter interval using the existing eye-space depth.
+      // Keep the point of aim crisp. At a silhouette only sample its own layer.
+      if(travelling){
+        vec2 flow=(focal*shutter.xy+(pixel-.5*resolution)*shutter.z)/max(z,.15);
+        float strength=dot(flow,flow);
+        float blend=smoothstep(.04,2.1,strength)*smoothstep(.001,.036,dot(uv-.5,uv-.5));
+        if(blend>0.){
+          vec2 offset=flow*min(.54,3.7*inversesqrt(max(.001,strength)));
+          vec2 jump=abs(vec2(distanceAt(pixel+offset),distanceAt(pixel-offset))-z);
+          vec2 w=(1.-smoothstep(vec2(.025+.035*z),vec2(.08+.08*z),jump))*(.27*blend);
+          vec3 a=texture2D(picture,(pixel+offset)/resolution).rgb;
+          vec3 b=texture2D(picture,(pixel-offset)/resolution).rgb;
+          lit+=(a-lit)*w.x+(b-lit)*w.y;
+        }
+      }
       lit+=scale*(incoming-lit*sum*vec3(.95,.99,1.));
       vec2 radius=(uv-.5)*vec2(1.42,1.14);
       lit*=1.-.34*dot(radius,radius);
@@ -228,6 +247,8 @@ export function contactLighting(renderer, camera, width, height, apartment = fal
   };
   const glow = apartment ? new T.WebGLRenderTarget(width / 8, height / 8, { depthBuffer: false }) : null;
   if (apartment) {
+    uniforms.shutter = { value: new T.Vector3() };
+    uniforms.travelling = { value: false };
     uniforms.worldX = { value: new T.Vector4() };
     uniforms.glow = { value: glow.texture };
   }
@@ -255,9 +276,15 @@ export function contactLighting(renderer, camera, width, height, apartment = fal
     triangle.material = combine;
     renderer.render(triangle, camera);
   }
-  function finish() {
+  function finish(travel) {
     if (apartment) {
       const m = camera.matrixWorld.elements;
+      uniforms.travelling.value = travel.lengthSq() > 0;
+      if (uniforms.travelling.value) {
+        // Project the horizontal path onto the camera's three basis vectors.
+        const { x, z } = travel;
+        uniforms.shutter.value.set(x * m[0] + z * m[2], x * m[4] + z * m[6], x * m[8] + z * m[10]);
+      }
       uniforms.worldX.value.set(m[0], m[4], m[8], m[12]);
     }
     if (glow) {

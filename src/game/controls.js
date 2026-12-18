@@ -1,7 +1,18 @@
 import * as T from 'three';
 
 const { clamp } = T.MathUtils;
-const movement = new Set(['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight']);
+const movement = new Set([
+  'KeyW',
+  'KeyA',
+  'KeyS',
+  'KeyD',
+  'ShiftLeft',
+  'ShiftRight',
+  'ArrowUp',
+  'ArrowDown',
+  'ArrowLeft',
+  'ArrowRight',
+]);
 const radius = 0.185;
 
 // Sweep in the obstacle's frame: the moving door uses its pin frame rather
@@ -59,9 +70,21 @@ export function controls({
     head = look.clone(),
     velocity = new T.Vector2();
   const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-  const gait = { phase: 0, weight: 0, lean: 0, turn: 0, steps: 0 };
+  const gait = {
+    phase: 0,
+    weight: 0,
+    lean: 0,
+    turn: 0,
+    run: 0,
+    airborne: false,
+    travel: new T.Vector3(),
+    steps: 0,
+  };
   const rugs = room.parts.filter(
-    (p) => p?.kind === 'fabric' && (p.profile === 'prop' || p.weave === 'pile') && p.box.max.y < 0.14,
+    (p) =>
+      p?.kind === 'fabric' &&
+      (p.profile === 'prop' || p.weave === 'pile' || p.role === 'bathMat') &&
+      p.box.max.y < 0.14,
   );
   let recoil = 0,
     tilt = 0;
@@ -142,13 +165,136 @@ export function controls({
       dz = z - clamp(z, min.z, max.z);
     return dx * dx + dz * dz < radius * radius;
   }
-  function solid(p, level) {
-    return !p.loose && !p.free && p.box.max.y >= level + 0.14 && p.box.min.y <= level + start.y + 0.095;
+  const tiles = room.parts.filter((p) => p?.role === 'tile' && p.box.max.y < 0.1);
+  const contact = new T.Vector3();
+  // Sample at heel strike, not on every camera update. Use the actual
+  // transformed stones and glass so sweeping them away also clears the grit.
+  function footing() {
+    if (standing) return standing.kind === 'fabric' ? 'rug' : standing.kind === 'ceramic' ? 'tile' : 'wood';
+    const { x, z } = feet,
+      level = floor(x, z);
+    if (rugs.some((p) => !p.loose && overlaps(x, z, p.box.min, p.box.max))) return 'rug';
+    for (const mesh of room.fallen ?? []) {
+      const p = mesh.userData.part;
+      if (!p || !p.loose || !mesh.visible || (p.kind !== 'glass' && p.kind !== 'ceramic')) continue;
+      const box = mesh.geometry.boundingBox;
+      if (!box) continue;
+      box.getCenter(contact).applyMatrix4(mesh.matrixWorld);
+      if (Math.abs(contact.y - level) < 0.089 && (contact.x - x) ** 2 + (contact.z - z) ** 2 < 0.052)
+        return 'grit';
+    }
+    for (const p of tiles) {
+      const { min, max } = p.box;
+      if (x < min.x || x > max.x || z < min.z || z > max.z) continue;
+      if (p.loose || p.moved) return 'grit';
+      if (p.kind === 'ceramic') return 'tile';
+    }
+    return level ? 'tile' : 'wood';
   }
-  function obstacle(x, z) {
-    const level = floor(x, z);
+  // The eye anchor includes the height of the current support. A jump can
+  // land on a real part, never on its old position after it has broken free.
+  const headroom = start.y + 0.095,
+    gravity = 14.8,
+    launch = 4.72;
+  let lift = 0,
+    standing = null,
+    landingAge = 0,
+    compression = 0;
+  function grounded() {
+    lift = 0;
+    standing = null;
+    gait.airborne = false;
+  }
+  function jump() {
+    if (gait.airborne) return;
+    standing = null;
+    gait.airborne = true;
+    lift = launch;
+    compression = 0;
+  }
+  // One broad phase covers the entire stride, including a sidestep and the
+  // jump arc. Never use the original bounds as a floor over a cut-out.
+  const close = [];
+  function gather(x, z, reach = radius) {
+    close.length = 0;
+    for (const p of obstacles) {
+      const { min, max } = p.box;
+      if (x + reach < min.x || x - reach > max.x || z + reach < min.z || z - reach > max.z || p.free)
+        continue;
+      if (!p.shards) {
+        if (!p.loose) close.push(p);
+        continue;
+      }
+      // A split disables the parent body. Fixed leaves keep their original
+      // fit across a rewind. Loose or replaced leaves stop carrying weight.
+      for (const leaf of p.shards)
+        if (!leaf.loose) {
+          leaf.box ??= leaf.mesh.geometry.boundingBox.clone().applyMatrix4(leaf.fit);
+          close.push(leaf);
+        }
+    }
+  }
+  function supported() {
+    if (standing.free || standing.loose || standing.shards) return false;
+    const slot = standing.mesh?.userData;
+    if (slot?.shard != null && slot.part.shards?.[slot.shard] !== standing) return false;
+    const { min, max } = standing.box;
+    return Math.abs(feet.y - start.y - max.y) < 0.001 && overlaps(feet.x, feet.z, min, max);
+  }
+  function vertical(dt, moving) {
+    const transfer = !gait.airborne;
+    if (transfer) {
+      if (supported()) return;
+      // Walked off an edge, or the material underfoot just changed.
+      standing = null;
+      gait.airborne = true;
+    }
+    if (!moving) gather(feet.x, feet.z);
+    const level = feet.y - start.y,
+      base = floor(feet.x, feet.z);
+    let next = level + dt * (lift - 0.5 * gravity * dt),
+      ground = base,
+      bearing = null;
+    lift -= gravity * dt;
+    // Only surfaces the soles have already cleared can catch a descending
+    // player. A lintel, lamp or low ceiling instead clips the upward arc.
+    for (const p of close) {
+      const { min, max } = p.box;
+      if (max.y <= base + 0.14 || min.y > next + headroom || !overlaps(feet.x, feet.z, min, max)) continue;
+      if (min.y >= level + headroom - 0.001 && next + headroom > min.y) {
+        next = min.y - headroom;
+        lift = 0;
+      } else if (max.y <= level + 0.001 && max.y > ground) {
+        ground = max.y;
+        bearing = p;
+      }
+    }
+    if (next <= ground && lift <= 0) {
+      const force = clamp(-lift / launch, 0.34, 1.15);
+      grounded();
+      standing = bearing;
+      next = ground;
+      if (transfer && Math.abs(level - ground) < 0.001) {
+        feet.y = start.y + ground;
+        return;
+      }
+      const soft = bearing?.kind === 'fabric';
+      if (!reduced) {
+        landingAge = 0;
+        compression = (soft ? 0.085 : 0.044) * force;
+      }
+      footstep(gait.steps++, force, footing());
+      gait.phase = (Math.floor(gait.phase / Math.PI) + 0.08) * Math.PI;
+    }
+    feet.y = start.y + Math.max(next, base);
+  }
+  function solid(p, level) {
+    return p.box.max.y > level + (gait.airborne ? 0.001 : 0.14) && p.box.min.y < level + headroom - 0.0001;
+  }
+  function obstacle(x, z, level = floor(x, z)) {
     if (!Number.isFinite(level) || landing?.overlap(x, z, radius)) return true;
-    for (const p of obstacles) if (solid(p, level) && overlaps(x, z, p.box.min, p.box.max)) return p;
+    gather(x, z);
+    for (const p of close) if (solid(p, level) && overlaps(x, z, p.box.min, p.box.max)) return p;
   }
   function outside(x, z) {
     return (
@@ -178,7 +324,7 @@ export function controls({
         );
     }
     const level = feet.y - start.y;
-    for (const p of obstacles) if (solid(p, level)) t = clipBox(x, z, dx, dz, p.box, t);
+    for (const p of close) if (solid(p, level)) t = clipBox(x, z, dx, dz, p.box, t);
     if (landing) t = landing.clip(x, z, dx, dz, t, clipBox);
     if (t < 1) {
       // Stay just outside so a parallel step is clear. Never inch forward
@@ -191,28 +337,34 @@ export function controls({
       nextZ = z + dz * t,
       nextLevel = floor(nextX, nextZ);
     if (!Number.isFinite(nextLevel)) return 1;
-    feet.set(nextX, start.y + nextLevel, nextZ);
+    feet.set(nextX, gait.airborne || standing ? feet.y : start.y + nextLevel, nextZ);
     return 1 - t;
   }
   function pose() {
     camera.position.copy(feet);
     head.copy(look);
     if (!reduced) {
-      const { phase, weight, lean, turn } = gait;
-      const sway = 0.014 * Math.cos(phase) * weight + 0.009 * lean;
+      const { phase, weight, lean, turn, run } = gait;
+      // The shoulder lags each heel strike. Only the lens moves; collision,
+      // the aiming direction between steps and the jump arc are independent.
+      const stride = weight * (1 + 0.68 * run),
+        wave = Math.cos(phase);
+      const sway = 0.015 * wave * stride + 0.01 * lean;
       camera.position.x += Math.cos(look.y) * sway;
       camera.position.z -= Math.sin(look.y) * sway;
-      camera.position.y += weight * (0.016 * Math.sin(2 * phase - 0.98) - 0.003 * Math.cos(4 * phase));
+      const dip = compression * Math.sin(landingAge * 18) * Math.exp(-landingAge * 8.5);
+      camera.position.y += stride * (0.018 * Math.sin(2 * phase - 0.98) - 0.0035 * Math.cos(4 * phase)) - dip;
       const jolt = Math.sin(recoil * 4.4) * recoil * recoil;
-      head.x += 0.0038 * weight * Math.sin(2 * phase - 0.38) + jolt * 0.014;
-      head.z += -0.005 * weight * Math.cos(phase) - 0.016 * lean - 0.09 * turn + tilt * jolt;
+      head.x += 0.004 * stride * Math.sin(2 * phase - 0.38) + jolt * 0.014 - 0.16 * dip;
+      head.z += -0.0055 * stride * wave - 0.016 * lean - 0.09 * turn + tilt * jolt;
     }
     camera.quaternion.setFromEuler(head);
     camera.updateMatrixWorld();
     change();
   }
-  function halt() {
-    keys.clear();
+  function halt(keepMovement = false) {
+    // Key-up still reaches us during a held wheel; pause and blur clear everything.
+    if (keepMovement !== true) keys.clear();
     cancelLock?.();
     releasePress();
     releaseStick();
@@ -220,14 +372,16 @@ export function controls({
     velocity.set(0, 0);
     room.textiles?.drapes.release();
     gait.phase = 0.57 * Math.PI;
-    gait.weight = gait.lean = gait.turn = recoil = 0;
+    gait.weight = gait.lean = gait.turn = gait.run = compression = recoil = 0;
+    gait.travel.set(0, 0, 0);
     pose();
   }
   function unstick() {
     const pos = feet;
-    if (!blocked(pos.x, pos.z)) return;
+    if (!outside(pos.x, pos.z) && !obstacle(pos.x, pos.z, pos.y - start.y)) return;
     function place(x, z) {
       if (blocked(x, z)) return false;
+      grounded();
       pos.set(x, start.y + floor(x, z), z);
       halt();
       return true;
@@ -246,6 +400,7 @@ export function controls({
       for (let x = left + radius; x <= right - radius; x += radius / 2) if (place(x, z)) return;
   }
   function reset() {
+    grounded();
     feet.copy(start);
     camera.position.copy(start);
     camera.quaternion.setFromRotationMatrix(room.bindPose);
@@ -278,7 +433,20 @@ export function controls({
   }
   function step(dt) {
     if (!dt || !live()) return;
-    if (!stick && !keys.size && !velocity.lengthSq() && !gait.weight && !gait.turn && !gait.lean && !recoil)
+    if (
+      !stick &&
+      !keys.size &&
+      !velocity.lengthSq() &&
+      !gait.weight &&
+      !gait.turn &&
+      !gait.lean &&
+      !recoil &&
+      !gait.airborne &&
+      !standing &&
+      !compression &&
+      !gait.run &&
+      !gait.travel.lengthSq()
+    )
       return;
     const yaw = Number(keys.has('ArrowRight')) - Number(keys.has('ArrowLeft'));
     const pitch = Number(keys.has('ArrowDown')) - Number(keys.has('ArrowUp'));
@@ -287,18 +455,22 @@ export function controls({
     const side = Number(keys.has('KeyD')) - Number(keys.has('KeyA')) + (stick?.side ?? 0);
     const sin = Math.sin(look.y),
       cos = Math.cos(look.y);
-    const speed = (forward < 0 ? 1.43 : 1.8) / Math.max(1, Math.hypot(forward, side));
+    const sprint = keys.has('ShiftLeft') || keys.has('ShiftRight');
+    const speed = ((forward < 0 ? 1.43 : 1.8) * (sprint ? 1.55 : 1)) / Math.max(1, Math.hypot(forward, side));
     const x0 = feet.x,
-      z0 = feet.z;
+      y0 = feet.y,
+      z0 = feet.z,
+      wasAir = gait.airborne;
     if (forward || side) {
       // Smooth acceleration only. The current controls own the direction;
       // release, opposing keys and a centred stick all stop immediately.
       const ax = (side * cos - forward * sin) * speed,
         az = (-forward * cos - side * sin) * speed;
-      const keep = Math.max(0, (ax * velocity.x + az * velocity.y) / (ax * ax + az * az));
-      const w = 1 - Math.exp(-17 * dt),
-        stride = dt + ((keep - 1) * w) / 17;
+      const keep = clamp((ax * velocity.x + az * velocity.y) / (ax * ax + az * az), 0, 1);
+      const w = 1 - Math.exp(-24 * dt),
+        stride = dt + ((keep - 1) * w) / 24;
       velocity.set(ax, az).multiplyScalar(keep + (1 - keep) * w);
+      gather(x0, z0, radius + Math.hypot(ax, az) * stride);
       const rest = advance(ax * stride, az * stride);
       // Two independent key commands can deliberately sidestep a desk.
       // A single key or stick vector never falls through to a world axis.
@@ -312,23 +484,48 @@ export function controls({
       mz = feet.z - z0,
       walked = Math.hypot(mx, mz);
     if (walked < 1e-7 || velocity.lengthSq() < 0.0001) velocity.set(0, 0);
-    if (!walked && !yaw && !pitch && !gait.weight && !gait.turn && !gait.lean && !recoil) return;
-    const weight = Math.min(1, walked / (dt * 1.8));
-    const ease = 1 - Math.exp(-dt * 15);
+    const settling = !!compression;
+    if (settling) {
+      landingAge += dt;
+      if (landingAge > 0.58) compression = 0;
+    }
+    if (standing || gait.airborne) vertical(dt, forward || side);
+    if (
+      !walked &&
+      !yaw &&
+      !pitch &&
+      feet.y === y0 &&
+      !wasAir &&
+      !gait.weight &&
+      !gait.turn &&
+      !gait.lean &&
+      !gait.run &&
+      !recoil &&
+      !settling &&
+      !gait.travel.lengthSq()
+    )
+      return;
+    const weight = gait.airborne ? 0 : Math.min(1, walked / (dt * 1.8));
+    const ease = 1 - Math.exp(-dt * 16);
+    gait.run += ((sprint ? weight : 0) - gait.run) * ease;
     gait.weight += (weight - gait.weight) * ease;
     gait.lean += (clamp((mx * cos - mz * sin) / (dt * 1.8), -1, 1) - gait.lean) * ease;
     gait.turn *= 1 - ease;
     recoil = Math.max(0, recoil - dt * 5.8);
     if (gait.weight < 0.001) gait.weight = 0;
+    if (gait.run < 0.001) gait.run = 0;
     if (Math.abs(gait.lean) < 0.001) gait.lean = 0;
     if (Math.abs(gait.turn) < 0.0002) gait.turn = 0;
+    // Shutter travel in metres, not frame displacement. Low FPS must not
+    // turn a short exposure into a long smear. Wall contact gives zero.
+    if (!reduced) gait.travel.set(mx, 0, mz).multiplyScalar((0.0009 + 0.0021 * gait.run) / dt);
     if (walked > 1e-6) {
-      move(feet, mx, mz, radius);
-      const before = Math.floor(gait.phase / Math.PI);
-      gait.phase += (walked * Math.PI) / 0.73;
-      if (Math.floor(gait.phase / Math.PI) !== before) {
-        const soft = rugs.some((p) => !p.loose && overlaps(feet.x, feet.z, p.box.min, p.box.max));
-        footstep(gait.steps++, weight, soft);
+      move(feet, mx, mz, radius, feet.y - start.y);
+      if (!gait.airborne && !wasAir) {
+        const before = Math.floor(gait.phase / Math.PI);
+        gait.phase += (walked * Math.PI) / (0.73 + 0.17 * gait.run);
+        if (Math.floor(gait.phase / Math.PI) !== before)
+          footstep(gait.steps++, weight + 0.17 * gait.run, footing());
       }
     }
     pose();
@@ -429,12 +626,13 @@ export function controls({
         unlock();
         if (!landing?.use(camera, player)) grab?.();
       }
-    } else if (e.code === 'Space') {
-      if (e.target.tagName === 'BUTTON' && e.target.matches(':focus-visible')) return;
+    } else if (e.code === 'Space' || e.code === 'Enter') {
+      if (e.target.tagName === 'BUTTON') return;
       e.preventDefault();
       if (!e.repeat) {
         unlock();
-        fire('Space');
+        if (e.code === 'Space') jump();
+        else fire('Enter');
       }
     } else if (movement.has(e.code)) {
       e.preventDefault();
@@ -448,7 +646,7 @@ export function controls({
     'keyup',
     (e) => {
       keys.delete(e.code);
-      if (e.code === 'Space') stop('Space');
+      if (e.code === 'Enter') stop('Enter');
       if (e.code === 'KeyE') room.textiles?.drapes.release();
     },
     true,
@@ -458,6 +656,18 @@ export function controls({
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) halt();
   });
-  const player = { step, reset, unstick, halt, impact, gait, feet, radius };
+  const player = {
+    step,
+    reset,
+    unstick,
+    halt,
+    impact,
+    gait,
+    feet,
+    radius,
+    get level() {
+      return feet.y - start.y;
+    },
+  };
   return player;
 }

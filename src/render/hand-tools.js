@@ -1,6 +1,9 @@
 import * as T from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { sprayRadius } from '../materials/spray.js';
+import { colors, caps, standardSpray } from '../materials/spray-kit.js';
+import { falMark } from './fal-mark.js';
 
 // Sculpt in millimetres around the centre of the closed glove. Positive Y is
 // up the grip, -Z away from the palm. The common socket is in wrist space.
@@ -190,21 +193,31 @@ function pry({ add, round }) {
   return { point: [0, 200, -106] };
 }
 
-function powerGrip({ box }, color) {
+function powerGrip({ box }, color, root, finishes) {
   box('Grip', color, 0, -3, 0, 34, 130, 42, 10, 0.09);
   box('Grip', graphite, 0, -1, 6, 36, 106, 36, 9, 0.09);
-  box('Grip', rubber, 0, 33, -23, 22, 23, 14, 4);
+  // The trigger slides into a recessed shroud; the padded index follows
+  // the same moving face rather than curling straight through the grip.
+  box('Grip', rubber, 0, 32, -17, 28, 26, 10, 4);
+  const button = new T.Group();
+  button.name = 'power-trigger';
+  root.add(button);
+  const plunger = batch(button, finishes);
+  plunger.box('Grip', graphite, 0, 32, -23, 23, 22, 14, 4);
+  for (let i = -1; i <= 1; i++) plunger.box('Grip', rubber, 0, 32 + 5 * i, -30, 16, 1.7, 1, 0.5);
+  plunger.flush();
   box('Grip', color, 0, -57, -10, 62, 21, 84, 6);
   box('Grip', rubber, 0, -82, -17, 69, 42, 103, 6);
   box('Grip', graphite, 0, -97, -17, 71, 18, 106, 5);
   box('Grip', color, 0, -74, -69, 41, 13, 8, 2);
   for (let i = 0; i < 5; ++i) box('Grip', iron, -34.6, -77, -8 + 6 * i, 2, 14, 3, 0, -0.29);
   for (let i = 0; i < 3; ++i) box('Grip', ivory, -35.6, -97, -52 + 5 * i, 1, 7, 3);
+  return button;
 }
 
 function drill(kit, root, finishes) {
   const { round, box, screw } = kit;
-  powerGrip(kit, teal);
+  const button = powerGrip(kit, teal, root, finishes);
   box('Grip', teal, 0, 78, -12, 70, 70, 119, 16);
   box('Grip', graphite, 0, 79, 42, 71, 68, 28, 12);
   round('Grip', rubber, 0, 80, 55, 26, 6, 'z');
@@ -256,6 +269,7 @@ function drill(kit, root, finishes) {
   chuck.flush();
   return {
     point: [0, 80, -294],
+    button,
     drive(time) {
       rotor.rotation.z = -time * 36;
     },
@@ -300,7 +314,7 @@ function chain(root, finishes) {
 
 function saw(kit, root, finishes) {
   const { box, round, screw, add } = kit;
-  powerGrip(kit, 0xe96323);
+  const button = powerGrip(kit, 0xe96323, root, finishes);
   box('Grip', graphite, 0, 61, -44, 45, 35, 116, 9);
   box('Oxide', chrome, 0, 75, -44, 45, 15, 125, 7);
   box('Grip', graphite, 0, 28, -120, 101, 108, 118, 14);
@@ -311,15 +325,32 @@ function saw(kit, root, finishes) {
   const rail = new T.CatmullRomCurve3(
     [
       [-40, -11, -82],
-      [-70, -8, -93],
-      [-79, 91, -125],
+      [-72, -5, -94],
+      [-75, 16, -101],
+      [-78, 52, -112],
+      [-81, 88, -123],
+      [-81, 103, -128],
       [-68, 119, -130],
       [54, 119, -130],
       [71, 108, -129],
       [54, 58, -122],
     ].map((v) => new T.Vector3(...v)),
   );
-  add('Grip', graphite, new T.TubeGeometry(rail, 30, 11, 12));
+  add('Grip', graphite, new T.TubeGeometry(rail, 42, 11, 12));
+  // The overmould follows the straight, raked section under the left hand.
+  const grip = lathe(
+    [
+      [11, -49],
+      [13, -48],
+      [14, -44],
+      [13.5, 44],
+      [13, 48],
+      [11, 49],
+    ],
+    20,
+  );
+  grip.rotateX(-0.297).rotateZ(0.083);
+  add('Grip', rubber, grip, -78, 52, -112);
   for (const x of [-42, 42]) box('Grip', rubber, x, 91, -188, 12, 96, 15, 3, -0.25);
   box('Grip', graphite, 0, 134, -199, 115, 25, 14, 6, -0.25);
   box('Grip', graphite, 0, 114, -194, 102, 7, 12, 2, -0.25);
@@ -352,84 +383,230 @@ function saw(kit, root, finishes) {
   round('Dull', graphite, -34, 43, -416, 5, 2, 'x');
   for (let i = 0; i < 3; ++i) box('Oxide', chrome, -34, 43, -370 + 15 * i, 1.5, 26, 9, 0, -0.36);
   box('Dull', iron, -34, 43, -279, 1.5, 8, 98, 2);
-  return { point: [-29, 43, -454], drive: chain(root, finishes) };
+  return { point: [-29, 43, -454], button, drive: chain(root, finishes) };
 }
 
-// A narrow jet breaks into a turbulent plume. The lifetime of each droplet
-// ends at the wall, not on a fixed billboard in front of the camera.
+// One draw. Stretch short strips along the actual jet, not across a screen
+// overlay. Only the last two banks turn outwards on striking a surface.
+const airborne = 32 + 248 + 224;
 function aerosol() {
-  const geometry = new T.BufferGeometry(),
-    seeds = new Float32Array(840 * 3);
-  for (let i = 0; i < seeds.length; i += 3) {
-    seeds[i] = (i * 0.754877666) % 1;
-    seeds[i + 1] = (i * 0.56984029) % 1;
-    seeds[i + 2] = (i * 0.414213562) % 1;
+  const geometry = new T.InstancedBufferGeometry();
+  geometry.setAttribute(
+    'position',
+    new T.Float32BufferAttribute([-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, 1, 0], 3),
+  );
+  geometry.setIndex([0, 1, 2, 0, 2, 3]);
+  const seeds = new Float32Array((airborne + 76 + 52) * 4);
+  for (let i = 0; i < seeds.length / 4; i++) {
+    seeds[4 * i] = (i * 0.754877666) % 1;
+    seeds[4 * i + 1] = (i * 0.56984029) % 1;
+    seeds[4 * i + 2] = (i * 0.414213562) % 1;
+    seeds[4 * i + 3] = i < 32 ? 0 : i < 32 + 248 ? 1 : i < airborne ? 2 : i < airborne + 76 ? 3 : 4;
   }
-  geometry.setAttribute('position', new T.BufferAttribute(seeds, 3));
+  geometry.setAttribute('packet', new T.InstancedBufferAttribute(seeds, 4));
   const material = new T.ShaderMaterial({
     uniforms: {
       source: { value: new T.Vector3() },
+      surface: { value: new T.Vector3(0, 0, 1) },
       time: { value: 0 },
       flow: { value: 0 },
       range: { value: 1 },
-      tint: { value: new T.Color(0xec4831) },
+      radius: { value: 0 },
+      tint: { value: new T.Color() },
+      bore: { value: 1 },
+      outputRate: { value: 1 },
     },
     transparent: true,
     depthWrite: false,
+    side: T.DoubleSide,
+    forceSinglePass: true,
     vertexShader: `
-      uniform float time,flow,range;
-      uniform vec3 source;
-      varying float opacity;
+      uniform float time,flow,range,radius,bore,outputRate;
+      uniform vec3 source,tint,surface;
+      attribute vec4 packet;
+      varying vec2 disc;
+      varying vec4 spray;
+      varying vec3 wisp;
       void main(){
-        float flight=max(.16,range+source.z);
-        float t=fract(position.x+time*(5.2+position.z*3.)/flight);
-        float angle=6.283185*position.y+.34*sin(time*17.+t*8.);
-        vec2 radial=vec2(cos(angle),sin(angle));
-        float spread=(.0011+(.018+.063*flight)*t)*sqrt(position.z);
-        vec3 p=mix(source,vec3(0.,0.,-range),t);
-        p.xy+=radial*spread*vec2(.82,1.);
-        p.xy+=t*(1.-t)*vec2(.018*sin(9.*t-time*15.),.024*cos(11.*t-time*17.));
-        bool vapour=position.z<.73;
-        gl_PointSize=clamp((vapour?3.5+22.*t:1.35)/(-p.z),1.,42.);
-        opacity=flow*(vapour?.092:.34)*(1.-.68*t)*smoothstep(0.,.025,t);
+        wisp=vec3(packet.z*19.,packet.y*11.,0.);
+        vec3 hit=vec3(0.,0.,-range);
+        float flight=max(.001,length(hit-source));
+        vec2 forward=normalize(-source.xy);
+        vec2 side=vec2(forward.y,-forward.x);
+        float spin=6.283185*packet.y;
+        vec2 radial=vec2(cos(spin),sin(spin));
+        float seed=packet.z;
+        bool drop=packet.w==2.||packet.w==4.;
+        float width,stretch,alpha,light;
+        vec3 p;
+        disc=position.xy;
+        if(packet.w==0.){
+          // The liquid sheet stays coherent for only the first few cm.
+          float span=min(.092,.36*flight);
+          float age=fract(packet.x+time*6.7/span);
+          float u=clamp(age+.076*disc.y,0.,1.);
+          p=mix(source,hit,u*span/flight);
+          width=bore*(.00093+.0038*u);
+          p.xy+=width*(.42*radial*u+side*disc.x);
+          stretch=0.;
+          alpha=.26*(1.-smoothstep(.07,1.,age));
+          light=.23*(1.-age);
+        }else if(packet.w<3.){
+          float speed=(drop?7.1+2.7*seed:3.1+1.95*seed)*(1.13-.13*bore);
+          float age=fract(packet.x+time*speed/flight);
+          float t=clamp(age+disc.y*(drop?.006:.009)/flight,0.,1.);
+          p=mix(source,hit,t);
+          // Atomization first, then a softer envelope entrained around it.
+          // A heavy droplet stays inside the same cone as the surface mark.
+          float fan=radius*t*(.84+.16*t);
+          float lift=sin(3.14159*t);
+          if(drop){
+            // Fast, heavy flecks leave the rolling vapour on shallow arcs.
+            p.xy+=radial*vec2(.83,1.04)*fan*(.1+.82*seed);
+            p.y-=min(.37*fan,.76*flight*flight*t*t/(speed*speed));
+            width=max(.00051*(-p.z),bore*(.00022+.00073*seed*seed));
+            stretch=width;
+            alpha=.46+.19*seed;
+            light=.07+.29*pow(seed,6.);
+          }else{
+            // Neighbouring packets share an advected eddy, but expand and
+            // slip through it at different speeds. Thin wisps trail the lobes.
+            float phase=13.*flight*t-9.7*time;
+            vec2 curl=vec2(sin(phase),cos(phase*.71+.9));
+            float skirt=seed*seed;
+            float billow=.68+.18*sin(phase*.63+spin)+.14*curl.y;
+            p.xy+=fan*(radial*vec2(.9,1.11)*billow*seed+.16*curl*lift);
+            p.y+=.13*fan*skirt*lift;
+            width=.0013*bore+fan*(.135+.26*skirt+.065*curl.y);
+            stretch=width*(1.23+.39*curl.x);
+            alpha=(.123-.073*t)*(.89+.21*curl.y)*(1.-.35*skirt);
+            light=.035+.13*skirt+.045*lift;
+            wisp.z=.68;
+          }
+          p.xy+=side*width*disc.x;
+          alpha*=smoothstep(0.,.061,age)*(1.-smoothstep(.81,1.,age));
+        }else{
+          // Rebound in a shallow sheet just in front of the hit. No return
+          // spray at all on a miss; those instances aren't submitted.
+          float age=fract(packet.x+time*(.42+.61*seed)/radius);
+          float arc=age*(1.-age);
+          vec3 up=abs(surface.y)<.95?vec3(0.,1.,0.):vec3(0.,0.,1.);
+          vec3 along=normalize(cross(up,surface)),across=cross(surface,along);
+          vec2 plane=radial*vec2(.88,1.07)*radius*(.14+.47*seed+.64*age);
+          plane.y+=radius*age*age*(drop?-.34:.21);
+          p=hit+along*plane.x+across*plane.y+surface*(.001+radius*arc*(drop?.91:.48));
+          forward=radial;
+          side=vec2(radial.y,-radial.x);
+          width=drop?.00061+.00085*seed:radius*(.11+.17*age);
+          stretch=width*(drop?2.2:1.41);
+          p.xy+=side*width*disc.x;
+          alpha=(drop?1.42:.56)*arc*(1.-age);
+          light=drop?.24:.095;
+          if(!drop)wisp.z=.76;
+        }
+        p.xy+=forward*stretch*disc.y;
+        vec3 scatter=mix(tint,vec3(1.,.92,.83),light);
+        spray=vec4(scatter,flow*alpha*sqrt(outputRate));
         gl_Position=projectionMatrix*vec4(p,1.);
       }`,
     fragmentShader: `
-      varying float opacity;
-      uniform vec3 tint;
+      varying vec2 disc;
+      varying vec4 spray;
+      varying vec3 wisp;
       void main(){
-        vec2 d=gl_PointCoord*2.-1.;
-        gl_FragColor=vec4(tint,opacity*pow(max(0.,1.-dot(d,d)),2.));
+        float edge=max(0.,1.-dot(disc,disc));
+        // Wisps shear while the packet travels; avoid a stack of solid dots.
+        float density=1.;
+        if(wisp.z>0.){
+          vec2 p=disc*vec2(5.,3.)+wisp.xy;
+          density+=wisp.z*sin(p.x+sin(p.y))*cos(1.37*p.y+.6*p.x);
+        }
+        gl_FragColor=vec4(spray.rgb,spray.a*edge*edge*density);
         #include <tonemapping_fragment>
         #include <colorspace_fragment>
       }`,
   });
-  const mist = new T.Points(geometry, material);
+  const mist = new T.Mesh(geometry, material);
   mist.frustumCulled = false;
   mist.visible = false;
   return mist;
+}
+
+// Print directly on the curved steel, with the UV seam at the back. The
+// artwork changes only when a selection is applied, never during a stroke.
+function canLabel(stock) {
+  if (typeof document === 'undefined') return;
+  const canvas = document.createElement('canvas');
+  canvas.width = 768;
+  canvas.height = 704;
+  const ctx = canvas.getContext('2d', { alpha: false }),
+    mark = new Path2D(falMark);
+  const label = new T.CanvasTexture(canvas);
+  label.colorSpace = T.SRGBColorSpace;
+  label.anisotropy = 4;
+  stock.map = label;
+  delete stock.defines.PACKED_HEIGHT;
+  ctx.textAlign = 'center';
+  return ({ color, cap }) => {
+    const { hex, r, g, b } = colors[color];
+    const dark = '#181821',
+      paper = '#fcfaf7',
+      ink = r * 0.21 + g * 0.72 + b * 0.07 > 148 ? dark : paper;
+    ctx.fillStyle = hex;
+    ctx.fillRect(0, 0, 768, 704);
+    // A black label, narrow registration bands and a cut-paper fan in the
+    // selected ink. Keep the mark clear of the thumb and bottom crimp.
+    ctx.fillStyle = dark;
+    ctx.fillRect(0, 163, 768, 300);
+    ctx.fillRect(0, 146, 768, 6);
+    ctx.fillRect(0, 653, 768, 18);
+    ctx.save();
+    ctx.translate(286, 247);
+    ctx.scale(196 / 1521, 196 / 1521);
+    ctx.fillStyle = '#ffffff';
+    ctx.fill(mark);
+    ctx.restore();
+    ctx.fillStyle = paper;
+    ctx.font = 'bold 26px sans-serif';
+    ctx.fillText(caps[cap].name.toUpperCase(), 384, 397);
+    for (let i = 0; i < caps.length; i++) {
+      ctx.fillStyle = i === cap ? paper : '#57565e';
+      ctx.fillRect(311 + 30 * i, 429 - 2 * i, 25, 5 + 2 * i);
+    }
+    ctx.fillStyle = ink;
+    for (let i = -12; i <= 12; i++) {
+      const x = 384 + 32 * i;
+      for (let j = 0; j < 3; j++) {
+        const w = 28 - 8 * j;
+        ctx.fillRect(x - w / 2, 476 + 31 * j + Math.round(9 * Math.sin(i * 0.9)), w, w);
+      }
+    }
+    ctx.font = 'bold 24px monospace';
+    ctx.fillText('400 ml', 384, 623);
+    label.needsUpdate = true;
+  };
 }
 
 function spray({ add, round }, root, finishes) {
   root.position.set(-0.06, 0.04, -0.028);
   root.scale.set(0.0011, 0.001, 0.0011);
   // Rolled seams catch a much narrower reflection than the painted steel.
-  add(
-    'Lacquer',
-    0x902839,
-    lathe(
-      [
-        [0, -102],
-        [24, -102],
-        [25.8, -99],
-        [26, -96],
-        [26, 44],
-        [25, 47],
-        [0, 47],
-      ],
-      64,
-    ),
-  );
+  const body = lathe(
+    [
+      [0, -102],
+      [24, -102],
+      [25.8, -99],
+      [26, -96],
+      [26, 44],
+      [25, 47],
+      [0, 47],
+    ],
+    64,
+  ).rotateY(0.11 - Math.PI);
+  const { uv, position } = body.attributes;
+  for (let i = 0; i < uv.count; i++) uv.setY(i, (position.getY(i) + 102) / 149);
+  const print = canLabel(finishes('Lacquer'));
+  add('Lacquer', chrome, body);
   for (const y of [-101, 46]) {
     add(
       'Alloy',
@@ -479,27 +656,44 @@ function spray({ add, round }, root, finishes) {
   const pitch = 0.36,
     dy = Math.sin(pitch),
     dz = -Math.cos(pitch);
-  function bore(kind, tint, radius, length, distance) {
-    nozzle.add(
-      kind,
-      tint,
-      new T.CylinderGeometry(radius, radius, length, 24).rotateX(pitch - halfPi),
-      0,
-      78 + distance * dy,
-      -9 + distance * dz,
-    );
-  }
-  bore('Enamel', red, 4, 4, 2);
-  bore('Grip', rubber, 1.5, 2, 4);
+  nozzle.add(
+    'Enamel',
+    red,
+    new T.CylinderGeometry(4, 4, 4, 24).rotateX(pitch - halfPi),
+    0,
+    78 + 2 * dy,
+    -9 + 2 * dz,
+  );
   nozzle.flush();
+  const insert = new T.Group(),
+    hole = batch(insert, finishes);
+  hole.round('Grip', rubber, 0, 0, 0, 1.5, 2);
+  hole.flush();
+  cap.add(insert);
+  insert.position.set(0, 78 + 4 * dy, -9 + 4 * dz);
+  insert.rotation.x = pitch - halfPi;
   cap.rotation.y = 0.76;
   const mist = aerosol(),
-    outlet = new T.Object3D();
+    outlet = new T.Object3D(),
+    jet = mist.material.uniforms;
+  let selected;
+  function configure(choice) {
+    if (choice.cap === selected?.cap && choice.color === selected.color) return;
+    selected = choice;
+    const { bore, flow } = caps[choice.cap];
+    insert.scale.set(bore, 1, bore);
+    jet.tint.value.set(colors[choice.color].hex);
+    jet.bore.value = bore;
+    jet.outputRate.value = flow;
+    print?.(choice);
+  }
+  configure(standardSpray);
   outlet.name = 'spray-outlet';
   outlet.rotation.x = pitch;
   outlet.position.set(0, 78 + 5 * dy, -9 + 5 * dz);
   cap.add(outlet);
   return {
+    configure,
     point: outlet.position.clone().applyQuaternion(cap.quaternion).toArray(),
     plume(view, walk) {
       if (!mist.visible) return;
@@ -510,13 +704,20 @@ function spray({ add, round }, root, finishes) {
         b = walk.projectionMatrix.elements;
       source.x *= a[0] / b[0];
       source.y *= a[5] / b[5];
+      // At point-blank range the overlay can extend behind the room wall.
+      // Slide the outlet along its eye ray, never the paint contact.
+      const depth = 0.8 * mist.material.uniforms.range.value;
+      if (-source.z > depth) source.multiplyScalar(depth / -source.z);
       return mist;
     },
-    drive(time, pressure, range) {
+    drive(time, pressure, range, normal) {
+      if (normal) jet.surface.value.copy(normal);
       cap.position.y = -3.2 * pressure;
       mist.visible = pressure > 0.16;
       mist.material.uniforms.time.value = time;
-      mist.material.uniforms.range.value = range ? Math.max(0.58, range) : 2.4;
+      mist.material.uniforms.range.value = range || 2.4;
+      jet.radius.value = sprayRadius(range || 2.4, selected.cap);
+      mist.geometry.instanceCount = range ? mist.geometry.attributes.packet.count : airborne;
       mist.material.uniforms.flow.value = T.MathUtils.smoothstep(pressure, 0.16, 0.85);
     },
   };
@@ -558,10 +759,16 @@ export function handTools(native) {
       root.position.copy(socket);
       root.scale.setScalar(0.001);
       const kit = batch(root, finishes);
-      const { point, drive, plume } = catalog[id](kit, root, finishes);
+      const { point, drive, plume, button, configure } = catalog[id](kit, root, finishes);
       kit.flush();
       const tip = new T.Vector3(...point).multiply(root.scale).add(root.position);
-      models.set(id, { root, tip, drive, plume });
+      const actuate = button
+        ? (time, trigger) => {
+            button.position.z = 4 * trigger;
+            drive(time);
+          }
+        : drive;
+      models.set(id, { root, tip, drive: actuate, plume, button, configure });
     }
     return models.get(id);
   };

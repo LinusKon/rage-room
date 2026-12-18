@@ -43,7 +43,7 @@ function particlePool(scene, power) {
   let cursor = 0,
     until = 0;
   const end = new Float32Array(maxPoints);
-  function puff(p, now, kind, electric, rng, nx, nz, filling, amount, keys, cloth, plaster, fault) {
+  function puff(p, now, kind, electric, rng, nx, nz, filling, amount, keys, cloth, plaster, fault, saw) {
     const n = keys
       ? 18
       : electric
@@ -96,9 +96,10 @@ function particlePool(scene, power) {
               : fibre
                 ? 0.74 + rng() * 0.8
                 : 0.32 + rng() * 0.51;
-      const vx = (rng() - 0.5) * speed,
-        vy = (rng() - 0.25) * speed + (smoke ? 0.36 : fibre ? 0.48 : 0),
-        vz = (rng() * 0.72 + 0.07) * speed;
+      const stream = saw && !electric && !plaster && !dust ? (1.2 + 1.9 * rng()) * (fibre ? 0.76 : 1) : 0;
+      const vx = (rng() - 0.5) * speed - 0.23 * stream,
+        vy = (rng() - 0.25) * speed + (smoke ? 0.36 : fibre ? 0.48 : 0) + stream * 0.52,
+        vz = (rng() * 0.72 + 0.07) * speed + stream;
       if (plaster) {
         // The powder lifts from the torn lip; the last crumbs sift almost
         // straight down instead of repeating the initial fan from the centre.
@@ -330,12 +331,12 @@ export async function debris(scene, box, returnWall, optics, windows = []) {
     contacts.add(collider.parent());
     return true;
   }
-  function sweep(pos, dx, dz, radius) {
+  function sweep(pos, dx, dz, radius, level = 0) {
     const distance = Math.hypot(dx, dz);
     if (!distance) return;
-    torso.halfHeight = (pos.y + 0.12) * 0.5;
+    torso.halfHeight = (pos.y - level + 0.12) * 0.5;
     torso.radius = radius + 0.018;
-    center.set(pos.x, torso.halfHeight - 0.015, pos.z);
+    center.set(pos.x, level + torso.halfHeight - 0.015, pos.z);
     contacts.clear();
     world.intersectionsWithShape(center, upright, torso, collect, R.QueryFilterFlags.ONLY_DYNAMIC);
     const ux = dx / distance,
@@ -416,6 +417,9 @@ export async function debris(scene, box, returnWall, optics, windows = []) {
         spill(world, { ...hit, spill: { kind: 'pulp', origin: hit.point } }, frame);
       if (!hit.scatter && !hit.electric) return;
     }
+    // The packing palette calls fruit plastic. Peel and pulp above are
+    // its only solid ejecta, including the scoring tick and later recuts.
+    if (hit.study === 'citrus') return;
     const rng = createRng(hit.seed + 63),
       { point: p, plaster, filling } = hit;
     const keys = hit.keycaps === true,
@@ -438,6 +442,7 @@ export async function debris(scene, box, returnWall, optics, windows = []) {
     const cloth = isCloth(hit),
       clear = isAcrylic(hit),
       down = kind === 'fabric' && isDown(hit);
+    const saw = hit.tool === 'saw';
     const n = cloth ? 0 : keys ? Math.min(8, hit.scatter ?? 7) : (hit.scatter ?? amount);
     const caps = keys ? Math.min(Math.ceil(n / 2), 2 + Math.floor(rng() * 3)) : 0;
     const cols = kind === 'paper' ? 1 : Math.ceil(Math.sqrt(n));
@@ -481,7 +486,8 @@ export async function debris(scene, box, returnWall, optics, windows = []) {
         size.x = Math.max(0.0014, size.x * (0.62 + 0.59 * r));
         size.z *= 1.17 - 0.5 * r;
       }
-      if (hit.cut && !hit.broken) size.multiplyScalar(hit.tool === 'saw' ? 0.32 : 0.19);
+      if (hit.cut && !hit.broken) size.multiplyScalar(saw ? 0.32 : 0.19);
+      else if (saw && kind === 'wood') size.multiplyScalar(0.62);
       const a = 2 * Math.PI * (j / n + rng() * 0.036);
       const t = keycap
         ? 1.26
@@ -550,13 +556,14 @@ export async function debris(scene, box, returnWall, optics, windows = []) {
       const born = frame + Math.round(60 * Math.max(stuffing, phase * phase * duration, echo));
       const speed = t * (motion?.kick ?? 1) * (echo ? 0.62 : 1),
         side = vx * (motion?.spread ?? 1);
+      const pull = saw && !plaster && !keys ? (fine ? 2.75 : 1.54) * (0.61 + 0.75 * r) : 0;
       const desc = R.RigidBodyDesc.dynamic()
         .setCcdEnabled(true)
         .setTranslation(x, y, z)
         .setLinvel(
-          speed * (ny ? side : side * nz + dz * nx),
-          speed * (ny ? dz * ny : vy) * (motion?.lift ?? 1),
-          speed * (ny ? vy : dz * nz - side * nx),
+          speed * (ny ? side : side * nz + dz * nx) + pull * (nx - 0.23 * nz),
+          speed * (ny ? dz * ny : vy) * (motion?.lift ?? 1) + pull * 0.54,
+          speed * (ny ? vy : dz * nz - side * nx) + pull * (nz + 0.23 * nx),
         )
         .setAngvel({ x: spin * (rng() - 0.5), y: spin * (rng() - 0.5), z: spin * (rng() - 0.5) })
         .setLinearDamping(down ? 3.7 : foam ? 1.44 : fine ? drag * 1.42 : drag)
@@ -613,6 +620,7 @@ export async function debris(scene, box, returnWall, optics, windows = []) {
       cloth,
       plaster,
       hit.faultScale ?? 1,
+      saw,
     );
   }
   const dummy = new T.Object3D(),

@@ -40,6 +40,10 @@ export function studioMaterial(source, shared, helpers) {
         partNumber=partId;exterior=outside;`,
       )}`;
     s.fragmentShader = `
+      #ifdef APARTMENT
+        // R: latewood, G: open fibres, B: fine tooth, A: cell walls.
+        uniform sampler2D finishGrain;
+      #endif
       #if defined(LOOP_PILE) || defined(TOUCH_GLASS) || defined(OPEN_CRUMB)
         uniform sampler2D contactRelief;
       #endif
@@ -58,7 +62,9 @@ export function studioMaterial(source, shared, helpers) {
         #ifdef PARQUET
           vec2 edge=min(board,1.-board);
           vec2 rim=smoothstep(vec2(0.),fwidth(board)*.83+vec2(.0011,.006),edge);
-          diffuseColor.rgb*=mix(.44,1.,min(rim.x,rim.y));
+          float bevel=1.-smoothstep(.0,.019+fwidth(board.y),edge.y);
+          float seam=min(rim.x,rim.y);
+          diffuseColor.rgb*=mix(.38,1.,seam)*(1.-.095*bevel);
         #endif
         #ifdef PACKED_HEIGHT
           // Alpha is linear even on an sRGB texture. Never turn the veneer into
@@ -69,7 +75,7 @@ export function studioMaterial(source, shared, helpers) {
         #endif
         if(exterior<.5){
           float axis=grainAxis(code);
-          #ifdef OPEN_CRUMB
+          #if defined(OPEN_CRUMB)
             // Neighbouring pieces share a tear plane, unlike their crust UVs.
             vec2 face=restPoint.xz+restPoint.y*vec2(.24,-.37);
             float cell=textureGrad(contactRelief,face*14.,
@@ -77,7 +83,7 @@ export function studioMaterial(source, shared, helpers) {
             float pocket=1.-smoothstep(.19,.83,cell);
             diffuseColor.rgb=mix(vec3(.76,.56,.305),vec3(.115,.046,.012),pocket);
             cutHeight=.83*cell;
-          #else
+          #elif !defined(CITRUS)
             diffuseColor.rgb=coreFace(restPoint,surface,axis,false,cutHeight);
           #endif
           #ifdef FIRED_GLAZE
@@ -92,10 +98,54 @@ export function studioMaterial(source, shared, helpers) {
             float end=smoothstep(.54,.91,abs(axis==1.?face.y:axis==2.?face.z:face.x));
             float pixel=max(length(dx),length(dy));
             splinterFace(v,end,1.-smoothstep(.003,.012,pixel),1.-smoothstep(.001,.004,pixel),diffuseColor.rgb,cutHeight);
+            #ifdef PLY_EDGE
+              // Narrow, alternating veneers meet the impact plane. Their
+              // layering follows the shelf, not the screen or the blow.
+              float layer=restPoint.y*630.+.26*sin(dot(restPoint.xz,vec2(22.,16.)));
+              float line=abs(fract(layer)-.5);
+              float glue=(1.-smoothstep(.39,.5,line))-.88;
+              float stack=(.15*cos(layer*3.14159265)+.32*glue)*(1.-smoothstep(.0006,.0024,pixel));
+              diffuseColor.rgb*=1.+stack;
+              cutHeight+=.24*stack;
+            #endif
           }
         }
+        #ifdef CITRUS
+          vec3 fruit=(restPoint-finishCentre)*citrusShape.xyz;
+          float fruitPixel=max(length(dx),length(dy));
+          bool topDisc=citrusShape.w>0.&&fruit.y>-.0005;
+          float juice=0.,orangeHeight=0.;
+          if(exterior<.5||topDisc){
+            diffuseColor.rgb=orangeSection(fruit,fruitPixel,orangeHeight,juice);
+          }else{
+            // Project the oil glands along all three axes. A single planar
+            // projection turns the pores into long grooves on the flanks.
+            float fine=1.-smoothstep(.00065,.0021,fruitPixel);
+            vec3 side=fruit*fruit;side*=side;side/=max(dot(side,vec3(1.)),.0001);
+            vec3 peel=.44*fruit+finishCentre*23.;
+            float lod=max(0.,log2(fruitPixel*8650.));
+            vec2 pores=textureLod(finishGrain,peel.yz,lod).ba*side.x
+                      +textureLod(finishGrain,peel.zx,lod).ba*side.y
+                      +textureLod(finishGrain,peel.xy,lod).ba*side.z;
+            float oil=pores.x-.51;
+            float gland=smoothstep(.62,.87,pores.y);
+            float wax=1.-smoothstep(.0,.115,abs(pores.y-.6));
+            float blush=smoothstep(-.72,.84,fruit.y+.24*oil+.22*fruit.x);
+            float stem=smoothstep(.88,1.,fruit.y)*(1.-smoothstep(.04,.4,length(fruit.xz)));
+            diffuseColor.rgb*=mix(vec3(1.02,.63,.38),vec3(1.,1.075,.56),blush);
+            diffuseColor.rgb*=1.+fine*(.31*oil-.26*gland+.079*wax);
+            diffuseColor.rgb*=mix(vec3(1.),vec3(.48,.71,.59),stem);
+            orangeHeight=fine*(.00021*oil-.00019*gland+.000057*wax);
+            juice=.18+fine*(.21*wax-.15*gland);
+          }
+        #endif
         #ifdef APARTMENT
           paintShell=exterior;
+          #ifdef CITRUS
+            // The thin face goes away on the first cut; its paint stays on the new pieces.
+            if(sideDamage&&topDisc&&exterior>.5&&partNumber!=citrusShape.w)
+              diffuseColor.rgb=sideScars(diffuseColor.rgb,int(citrusShape.w),code,cutHeight,wear,surface);
+          #endif
         #endif
         if(sideDamage)diffuseColor.rgb=sideScars(diffuseColor.rgb,int(partNumber+.5),code,cutHeight,wear,surface);
       `,
@@ -117,7 +167,7 @@ export function studioMaterial(source, shared, helpers) {
           diffuseColor.rgb*=1.+min(grain,0.)*.68;
         #endif
         #ifdef APARTMENT
-          apartmentFinish(surface,code,exterior,wear,dx,dy,vViewPosition,
+          apartmentFinish(surface,code,partNumber,exterior,wear,dx,dy,vViewPosition,
             #ifdef WAX_LEAF
               vMapUv,
             #endif
@@ -200,8 +250,16 @@ export function studioMaterial(source, shared, helpers) {
         #else
           roughnessFactor=mix(roughnessFactor,.69,wear);
         #endif
+        #ifdef CITRUS
+          vec3 tangentX=-dFdx(vViewPosition),tangentY=-dFdy(vViewPosition);
+          vec3 perpX=cross(tangentY,normal),perpY=cross(normal,tangentX);
+          float area=dot(perpX,tangentX);
+          vec3 skinSlope=(perpX*dFdx(orangeHeight)+perpY*dFdy(orangeHeight))*sign(area)/max(abs(area),1.e-10);
+          normal=normalize(normal-skinSlope*(1.-paintCover)*inversesqrt(1.+8.*dot(skinSlope,skinSlope)));
+          roughnessFactor=mix(topDisc||exterior<.5?.56:.39,.115,juice);
+        #endif
         #ifdef APARTMENT
-          if(surface!=MAT_FABRIC)roughnessFactor=mix(roughnessFactor,.36,paintCover);
+          sprayFinish(surface,vViewPosition,roughnessFactor,normal);
         #endif
       `,
         )

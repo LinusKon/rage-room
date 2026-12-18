@@ -5,6 +5,8 @@ import { fracturePiece } from '../src/physics/breakup.js';
 import { createStructure } from '../src/physics/structure.js';
 import { advanceContact } from '../src/physics/tool-contact.js';
 import { debris } from '../src/physics/debris.js';
+import { dressBedside } from '../src/game/bedside.js';
+import { createDevices } from '../src/devices/devices.js';
 
 function part(profile, role, size, center = [0, 0.9, 0], kind = 'wood') {
   const g = new T.BoxGeometry(...size).translate(...center),
@@ -49,6 +51,14 @@ async function game(t, ...pieces) {
     fallen: [],
     refresh: () => scene.updateMatrixWorld(true),
   };
+  const impacts = [];
+  if (pieces.some((p) => p.study === 'tv')) {
+    room.devices = createDevices(room.parts);
+    room.onImpact = (h, time) => {
+      room.devices.mark(h, time);
+      impacts.push(h);
+    };
+  }
   const world = createStructure(scene, room, chips);
   function hit(p, tool, pressure, extra) {
     const point = p.center.clone();
@@ -80,7 +90,7 @@ async function game(t, ...pieces) {
     world.draw();
   }
   const body = (p) => chips.world.getRigidBody(p.handle);
-  return { world, body, hit, advance, scene };
+  return { world, body, hit, advance, scene, impacts, chips };
 }
 
 const tools = ['axe', 'mallet', 'pry', 'saw', 'drill'];
@@ -301,6 +311,168 @@ test('on three feet a table carries a centred load but yields under an overhangi
     else assert.ok(top.fit.elements[1] > 0.005 || top.fit.elements[9] > 0.005);
     world.restore(before);
     assert.ok(!top.free && !legs[0].loose && !load.free && top.center.y === 0.697);
+  }
+});
+
+test('a loaded chain cuts a crossing rail below the top but misses an offset rail', async (t) => {
+  const top = part('table', 'desk', [0.68, 0.03, 0.4]);
+  const rail = (x) => part('table', 'rail', [0.048, 0.083, 0.37], [x, 0.84, 0]);
+  const under = rail(0),
+    beside = rail(0.105);
+  const { world, hit } = await game(t, top, under, beside),
+    before = world.snapshot();
+  hit(top, 'saw', 2);
+  assert.ok(!top.loose && !under.loose);
+  hit(top, 'saw', 3);
+  assert.ok(top.loose && under.loose && !beside.loose);
+  assert.equal(under.shards.length, 2);
+  world.restore(before);
+  assert.ok(!under.loose && !top.loose && !world.count);
+});
+
+test('the end of a sweeping bar cuts adjacent rack slats and only the cross rail it reaches', async (t) => {
+  const board = (x) => part('shelf', 'board', [0.049, 0.02, 0.69], [x, 0.32, 0]);
+  const slats = [-0.12, -0.06, 0, 0.06, 0.12].map(board);
+  const rail = (z) => part('shelf', 'rail', [0.22, 0.036, 0.028], [0, 0.29, z]);
+  const near = rail(-0.345),
+    far = rail(0.345);
+  const pin = (z) => part('shelf', 'fixture', [0.016, 0.012, 0.012], [0.131, 0.29, z], 'metal');
+  const screw = pin(-0.345),
+    other = pin(0.345);
+  const lower = part('shelf', 'board', [0.049, 0.02, 0.69], [0, 0.096, 0]);
+  for (const p of [...slats, near, far, screw, other, lower]) p.study = 'shoe-rack';
+  const box = part('prop', 'body', [0.175, 0.11, 0.23], [0.025, 0.385, 0.07], 'paper');
+  Object.assign(box, { id: 2, study: 'shoe-box', parent: 1 });
+  const { world, hit, body } = await game(t, ...slats, near, far, screw, other, lower, box),
+    before = world.snapshot();
+  const mid = slats[2],
+    kerf = new T.Vector3(1, 0, 0);
+  assert.equal(hit(mid, 'saw', 1, { kerf }).broken, 0);
+  const result = hit(mid, 'saw', 2, { kerf });
+  assert.ok(result.broken >= 8 && slats.every((p) => p.loose && p.shards?.length === 2));
+  assert.ok(box.free && !near.loose && !far.loose && !lower.loose);
+  world.restore(before);
+  assert.ok(!box.free && slats.every((p) => !p.loose && !p.shards && body(p).isFixed()));
+  hit(mid, 'saw', 2, { point: new T.Vector3(0, 0.33, -0.14) });
+  assert.ok(near.loose && screw.loose && !far.loose && !other.loose && !lower.loose);
+  world.restore(before);
+  assert.ok(body(screw).isFixed() && body(near).isFixed() && !world.count && !world.free);
+});
+
+test('a bar through the bed opens neighbouring slats, leaving distant slats and the floor alone', async (t) => {
+  const slats = [-0.39, -0.13, 0, 0.13, 0.39].map((z) =>
+    part('bed', 'base', [1.39, 0.024, 0.082], [0, 0.315, z]),
+  );
+  for (const p of slats) p.study = 'bed';
+  const { world, hit } = await game(t, ...slats),
+    before = world.snapshot();
+  hit(slats[2], 'saw', 2);
+  assert.ok(slats.slice(1, 4).every((p) => p.shards?.length === 2));
+  assert.ok(!slats[0].loose && !slats[4].loose);
+  world.restore(before);
+  assert.ok(!world.count && slats.every((p) => !p.loose && !p.shards));
+});
+
+test('a painted half orange cuts through the fruit, not a detached disc; the pulp and juice rewind', async (t) => {
+  const rind = part('prop', 'orange', [0.086, 0.037, 0.086], [0, 0.9055, 0], 'plastic');
+  const pulp = part('prop', 'pulp', [0.084, 0.0013, 0.084], [0, 0.92465, 0], 'plastic');
+  for (const p of [rind, pulp]) p.study = p.stockKind = 'citrus';
+  const { world, body, hit, chips, scene, advance } = await game(t, rind, pulp),
+    rest = world.snapshot();
+  const ml = () => world.metrics().liquids.packets.reduce((total, p) => total + p[1], 0),
+    initial = ml();
+  assert.ok(initial > 0);
+  assert.equal(hit(pulp, 'spray', 4).broken, 0);
+  assert.equal(ml(), initial);
+  chips.emit(hit(pulp, 'saw', 1), 0);
+  assert.ok(!pulp.loose && !rind.loose);
+  assert.equal(chips.size, 0, 'the scoring tooth cannot eject hard plastic');
+  const result = hit(pulp, 'saw', 2);
+  chips.emit(result, 0.09);
+  assert.equal(result.spill.kind, 'pulp');
+  assert.equal(ml(), 0);
+  assert.ok(pulp.loose && !body(pulp).isEnabled() && rind.shards.length === 2);
+  assert.equal(world.count, 2);
+  assert.ok(
+    rind.shards.every((q) => body(q).isDynamic() && q.mesh.geometry.attributes.outside.array.includes(0)),
+  );
+  advance(15);
+  const pulpBits = scene.children.find((m) => m.isInstancedMesh && m.name === 'pulp');
+  assert.ok(pulpBits.count > 0);
+  assert.equal(chips.size, pulpBits.count, 'a cut releases only soft pulp, not extra plastic chips');
+  world.restore(rest);
+  assert.equal(ml(), initial);
+  assert.equal(chips.size, 0);
+  assert.ok(!rind.shards && !pulp.shards && body(pulp).isEnabled() && !world.count);
+});
+
+test('an axed orange splits into solid wedges at fruit scale, a nearby fruit stays intact', async (t) => {
+  const fruit = (x) =>
+    Object.assign(part('prop', 'citrus', [0.075, 0.073, 0.075], [x, 0.9, 0], 'plastic'), {
+      stockKind: 'citrus',
+      study: 'citrus',
+    });
+  const a = fruit(0),
+    b = fruit(0.53);
+  b.id = 2;
+  const { hit, world, body } = await game(t, a, b),
+    rest = world.snapshot();
+  for (const tool of ['axe', 'mallet', 'saw']) {
+    let last;
+    for (let i = 1; i <= 4 && !a.loose; i++) last = hit(a, tool, i);
+    assert.equal(last.spill.kind, 'peel');
+    assert.ok(a.shards?.length >= 2 && a.shards.every((p) => body(p).isDynamic()), tool);
+    assert.ok(!b.loose && !b.free && body(b).isFixed());
+    assert.ok(Math.abs(a.shards.reduce((kg, p) => kg + body(p).mass(), 0) - a.weight) < 1e-5);
+    world.restore(rest);
+    assert.ok(!a.shards && !a.loose && body(a).isFixed());
+  }
+});
+
+test('a saw throws folded glasses as one body; only a real display collision cracks pixels and splits the lenses', async (t) => {
+  for (const miss of [true, false]) {
+    const book = part('prop', 'volume', [0.2, 0.024, 0.14], [0, 0.55, -2.42], 'paper');
+    const frames = [-0.0365, 0.0365].map((x) =>
+      part('prop', 'body', [0.058, 0.005, 0.048], [x, 0.565, -2.42], 'metal'),
+    );
+    for (const p of frames) Object.assign(p, { id: 2, parent: 1, study: 'glasses' });
+    const pieces = new Map(frames.map((p, i) => [i + 1, { geometry: p.mesh.geometry }]));
+    const specs = frames.slice(),
+      cuts = new Map();
+    dressBedside(specs, pieces, cuts);
+    const lenses = specs.slice(2).map((spec, i) => {
+      const { geometry, material } = pieces.get(i + 3);
+      geometry.computeBoundingBox();
+      const box = geometry.boundingBox,
+        center = box.getCenter(new T.Vector3());
+      const p = part('prop', 'lens', box.getSize(new T.Vector3()).toArray(), center.toArray(), 'glass');
+      p.mesh.geometry = geometry;
+      p.mesh.material = material;
+      return Object.assign(p, spec, { parent: 1, cuts: cuts.get(i + 3) });
+    });
+    const screen = part('tv', 'display', [1.1, 0.62, 0.005], [-0.94, 1.34, 2.52], 'screen');
+    const back = part('tv', 'housing', [1.11, 0.64, 0.015], [-0.94, 1.34, 2.54], 'plastic');
+    for (const p of [screen, back])
+      Object.assign(p, { study: 'tv', id: 3, base: (p.mesh.material = new T.MeshStandardMaterial()) });
+    const { hit, world, advance, impacts } = await game(t, book, ...frames, ...lenses, screen, back);
+    const initial = world.snapshot(),
+      direction = { nx: miss ? 0.52 : 0.04, nz: 1 };
+    hit(book, 'saw', 1, direction);
+    assert.ok(!frames[0].free);
+    hit(book, 'saw', 3, direction);
+    advance(14);
+    assert.ok(frames[0].free && frames[0].center.z > -1 && !frames[0].loose);
+    assert.ok(lenses.every((p) => p.free && !p.shards) && !impacts.length);
+    advance(35);
+    if (miss) assert.equal(impacts.length, 0);
+    else {
+      assert.equal(impacts.length, 1);
+      assert.ok(impacts[0].film && impacts[0].displayPressure && !impacts[0].broken);
+      assert.ok(frames.every((p) => p.loose) && lenses.every((p) => p.shards.length === 5));
+    }
+    world.restore(initial);
+    assert.ok(frames.every((p) => !p.free && !p.loose) && lenses.every((p) => !p.loose && !p.shards));
+    assert.ok(!world.count && !world.free);
   }
 });
 

@@ -1,5 +1,6 @@
 import * as T from 'three';
 import { handTools } from './hand-tools.js';
+import { shakeDuration } from '../materials/spray-kit.js';
 import { dress, tailor, palmPanel, sprayGlove } from './workwear.js';
 
 const { clamp, smoothstep, degToRad, radToDeg } = T.MathUtils;
@@ -204,9 +205,10 @@ function shade(shader, light) {
       #ifdef CAN_COAT
         // Contact shade follows the thumb across the near side of the barrel.
         vec3 can=tailoring;
-        float grip=can.y-15.-.41*min(24.,-can.x);
-        float covered=(1.-smoothstep(10.,29.,abs(grip)))*smoothstep(-25.,-5.,can.x)*smoothstep(0.,20.,can.z);
-        diffuseColor.rgb*=1.-.57*covered;
+        float grip=can.y-29.+.34*max(-5.,can.x);
+        float covered=(1.-smoothstep(10.,26.,abs(grip)))*smoothstep(-26.,-12.,can.x)*smoothstep(0.,15.,can.z);
+        float palm=smoothstep(14.,26.,can.x)*smoothstep(-38.,4.,can.y);
+        diffuseColor.rgb*=1.-.63*max(covered,palm);
       #endif`,
       )
       .replace(
@@ -226,21 +228,30 @@ function shade(shader, light) {
         float burnish=smoothstep(-.12,.16,textureGrain.b+.27*textureGrain.r);
         roughnessFactor=clamp(roughnessFactor+.098-.19*burnish-.12*grain,.29,.78);
         diffuseColor.rgb*=1.12+.78*grain;
-        #ifdef TRIGGER_GLOVE
-          float panel=floor(vMapUv.y*.5);
-          vec2 mm=vec2(vMapUv.x*64.,(vMapUv.y-2.*panel)*83.);
-          // A folded seam with a raised lip and individually spaced stitches.
-          float joinLine=mm.y-26.-1.7*sin(mm.x*.09);
-          if(panel==2.)joinLine=mm.x-32.+6.*sin(mm.y*.076);
-          if(panel==1.)joinLine=mm.y-30.+mm.x*.09;
-          float pitch=panel==2.?mm.y:mm.x;
+        #ifdef FINGER_HIDE
+          // Fold the end cap into the side gusset. Both patterns use the
+          // bind-space UVs, so the stitches follow the moving knuckles.
+          #ifdef TRIGGER_GLOVE
+            float panel=floor(vMapUv.y*.5);
+            vec2 mm=vec2(vMapUv.x*64.,(vMapUv.y-2.*panel)*83.);
+            float joinLine=mm.y-26.-1.7*sin(mm.x*.09);
+            if(panel==2.)joinLine=mm.x-56.+6.*sin(mm.y*.076);
+            if(panel==1.)joinLine=mm.y-30.+mm.x*.09;
+            float pitch=panel==2.?mm.y:mm.x;
+          #else
+            vec2 mm=vMapUv*vec2(134.,66.);
+            float cap=mm.x-95.+3.8*cos(6.283*vMapUv.y);
+            float gusset=abs(mm.y-33.)-18.+1.6*sin(mm.x*.12);
+            float joinLine=max(cap,gusset);
+            float pitch=cap>gusset?mm.y:mm.x;
+          #endif
           float seam=abs(joinLine),edge=abs(seam-1.45);
           float aa=min(1.6,.5*fwidth(joinLine));
           float stitch=(1.-smoothstep(.12,.58+aa,abs(joinLine-2.6)))*
             (1.-smoothstep(.24,.47,abs(fract(pitch/3.65)-.5)));
-          diffuseColor.rgb*=mix(.65,1.,smoothstep(-.4,.4,joinLine));
+          diffuseColor.rgb*=mix(.78,1.05,smoothstep(-.4,.4,joinLine));
           diffuseColor.rgb*=1.-.63*(1.-smoothstep(.17,.9+aa,seam))+.32*(1.-smoothstep(.1,.84+aa,edge));
-          diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.22,.137,.089),.78*stitch);
+          diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.31,.19,.105),.82*stitch);
           float compressed=1.-smoothstep(.1,1.14+aa,seam);
           grain=grain*(1.-.82*compressed)+.24*stitch-.52*compressed;
           roughnessFactor+=.1*stitch-.12*compressed;
@@ -252,6 +263,12 @@ function shade(shader, light) {
         float piping=1.-smoothstep(.0004,.0019,lap);
         diffuseColor.rgb*=(1.+.96*grain)*(1.-.51*piping+.21*(1.-smoothstep(.001,.005,lap)));
         grain-=.45*piping;
+        if(tailoring.z<.045){
+          float rib=cos(73.*atan(tailoring.y,tailoring.x)+tailoring.z*31.);
+          float knit=1.-smoothstep(.037,.045,tailoring.z);
+          diffuseColor.rgb*=1.+knit*(.16*rib-.07);
+          grain+=knit*.21*rib;
+        }
       #endif
       vec3 px=-dFdx(vViewPosition),py=-dFdy(vViewPosition);
       vec3 across=cross(py,normal),along=cross(normal,px);
@@ -318,10 +335,7 @@ function build(scene, view, light) {
     }
   }
   const panel = finishes.has('Suede') && palmPanel(finishes.get('Suede'));
-  if (panel) {
-    arm.bones[HAND].add(panel);
-    gripMeshes.push(panel);
-  }
+  if (panel) arm.bones[HAND].add(panel);
   return {
     bones: arm.bones,
     axe,
@@ -376,7 +390,7 @@ const holds = {
     rest: angles(28, 15, -9),
     work: angles(18, 23, -10),
     grip: new T.Vector3(-78, 52, -112),
-    palm: angles(-6, -51, -8),
+    palm: angles(-10, -43, 16),
   },
   drill: {
     at: new T.Vector3(0.183, -0.163, -0.394),
@@ -390,36 +404,19 @@ const holds = {
   spray: { at: new T.Vector3(0.194, -0.156, -0.366), rest: angles(-16, -24, 12), work: angles(-8, -29, 19) },
 };
 
-// Fit the knuckles around the cross section rather than shrinking the hand.
-// Scale only the curl plane, retaining the widths of the padded fingers.
+// Curl-plane scales and centre of each cross section in the hand's frame.
+// The drill casing sits above and inboard of the left palm's contact point.
 const grips = {
-  axe: [0.81, 0.87, -0.007, -0.082],
-  mallet: [0.82, 0.92, -0.006, -0.081],
-  pry: [0.79, 0.79, -0.006, -0.081],
-  saw: [0.86, 0.98, -0.006, -0.08],
-  drill: [0.86, 0.98, -0.006, -0.08],
-  rail: [0.705, 0.74, -0.006, -0.081],
-  housing: [1.14, 1.2, -0.006, -0.081],
+  axe: [0.78, 0.91, -0.007, -0.082],
+  mallet: [0.77, 0.99, -0.006, -0.081],
+  pry: [0.74, 0.82, -0.006, -0.081],
+  power: [0.87, 1.04, -0.006, -0.08],
+  rail: [0.66, 0.71, -0.006, -0.081],
+  housing: [1.17, 1.22, -0.012, -0.09],
 };
-function fitGrip(bones, paths, id) {
-  const [width, depth, x, z] = grips[id],
-    power = id === 'saw' || id === 'drill';
-  for (let d = 1; d < 5; d++) {
-    const base = bones[HAND + 1 + 3 * d],
-      rest = paths[d][0];
-    const w = width + (d === 4 ? 0.055 : 0),
-      h = depth + (power && d === 1 ? 0.16 : 0);
-    base.scale.set(w, 1, h);
-    const y = rest.y + (power && d === 1 ? 0.003 : 0);
-    base.position.set(x + (rest.x + 0.006) * w, 0.032 + (y - 0.032) * 0.945, z + (rest.z + 0.081) * h);
-    if (id === 'axe') base.position.z -= 0.29 * (rest.y - 0.032);
-  }
-  const base = bones[HAND + 1];
-  base.position.copy(paths[0][0]);
-  base.position.x += 0.003;
-  base.position.y += 0.003;
-  base.scale.set(0.94, 1, 0.98);
-}
+// Middle and ring fingers find purchase first. The thumb closes the lock.
+const order = [4, 2, 0, 1, 3],
+  splay = [0, 0.035, 0.012, -0.016, -0.049];
 
 export function createViewArm(view, aspect, hit, end) {
   const scene = new T.Scene(),
@@ -448,7 +445,7 @@ export function createViewArm(view, aspect, hit, end) {
     light.eyeToRoom.value = eye.matrixWorld;
     light.sunFromEye.value.multiplyMatrices(sun.shadow.matrix, eye.matrixWorld);
   }
-  fitGrip(bones, fingers, 'axe');
+  let grip = grips.axe;
   let tool = null,
     support,
     active = false,
@@ -457,12 +454,20 @@ export function createViewArm(view, aspect, hit, end) {
     lastClock = 0;
   let pressure = 0,
     load = 0,
+    roll = 0,
     breakTime = -Infinity,
-    equipTime = -Infinity;
+    equipTime = -Infinity,
+    shakeTime = -Infinity;
+  function setSpray(choice) {
+    tool.configure(choice);
+  }
+  function shake(now) {
+    shakeTime = now;
+  }
   function reset() {
     active = false;
-    driveTime = trigger = pressure = load = 0;
-    breakTime = equipTime = -Infinity;
+    driveTime = trigger = pressure = load = roll = 0;
+    breakTime = equipTime = shakeTime = -Infinity;
     tool?.drive?.(0, 0);
   }
   function setTool(id, clock = -Infinity) {
@@ -480,11 +485,8 @@ export function createViewArm(view, aspect, hit, end) {
         hand.add(pad);
       }
       pad.position.copy(tool.root.position);
-    } else fitGrip(bones, fingers, id);
-    if (holds[id]?.grip) {
-      support ??= supportArm(scene, fingers, panel);
-      fitGrip(support.bones, fingers, id === 'saw' ? 'rail' : 'housing');
-    }
+    } else grip = holds[id]?.grip ? grips.power : grips[id];
+    if (holds[id]?.grip) support ??= supportArm(scene, fingers, panel);
     if (support) support.group.visible = !!holds[id]?.grip;
     if (pad) pad.visible = id === 'spray';
     for (const mesh of gripMeshes) mesh.visible = id !== 'spray';
@@ -492,8 +494,14 @@ export function createViewArm(view, aspect, hit, end) {
   function setActive(value) {
     active = !!value;
     if (!active && tool?.root.name !== 'spray') pressure = 0;
+    if (!active && tool?.root.name === 'saw') {
+      load = roll = 0;
+      breakTime = -Infinity;
+    }
   }
-  function contact(value, through) {
+  const surface = new T.Vector3(0, 0, 1);
+  function contact(value, through, normal) {
+    if (normal) surface.copy(normal);
     pressure = through ? 0 : value;
     if (through) breakTime = lastClock;
   }
@@ -506,9 +514,7 @@ export function createViewArm(view, aspect, hit, end) {
   const a = new T.Quaternion(),
     b = new T.Quaternion(),
     relative = new T.Quaternion();
-  const thumb = new T.Vector3(-0.7, 0.6, 0.35).normalize(),
-    curl = new T.Vector3(0, 1, 0);
-  const amounts = [0.7, 1, 0.54];
+  const thumb = new T.Vector3(-0.7, 0.6, 0.35).normalize();
 
   function reach(rig, wrist, rotation, breath, wave, lift) {
     const [collar, upper, elbow, twist, hand] = rig;
@@ -558,36 +564,61 @@ export function createViewArm(view, aspect, hit, end) {
     offset.copy(tool.root.position).applyQuaternion(gripRotation);
     left.sub(offset);
     reach(support.bones, left, gripRotation, breath, -wave, lift);
-    const squeeze = hold === holds.saw ? 0.024 + 0.062 * load : -0.09 + 0.062 * load;
-    support.bones[HAND + 1].rotation.z = -0.13 - 0.035 * load;
-    for (let d = 1; d < 5; d++) {
-      const finger = HAND + 1 + d * 3;
-      for (let j = 0; j < 3; j++) support.bones[finger + j].rotation.y = amounts[j] * squeeze;
-    }
   }
 
-  function articulate(clock, phase, wave, recoil, raising) {
-    const motor = tool?.root.name === 'drill' || tool?.root.name === 'saw';
-    for (let d = 0; d < 5; ++d) {
-      const t = phase - 0.016 * d;
-      const flex = smoothstep(t, 0.04, 0.31) * (1 - smoothstep(t, 0.46, 0.87));
-      const ease = 0.58 * Math.sin(clock * 2.3 - 0.49 * d) + 0.25 * wave;
-      const grip = 3.4 * flex + 1.6 * recoil + load * 2.7;
-      const finger = motor && d === 1 ? trigger * 6 - 3 : 0;
-      const angle = degToRad(ease + grip + finger - raising * (d === 4 ? 8 : 3.1)) * (d ? 1 : 0.76);
-      const base = HAND + 1 + 3 * d;
-      for (let j = 0; j < 3; j++)
-        bones[base + j].quaternion.setFromAxisAngle(d ? curl : thumb, amounts[j] * angle);
+  function clasp(rig, profile, phase, recoil, raising) {
+    const motor = profile === grips.power,
+      rail = profile === grips.rail,
+      housing = profile === grips.housing;
+    const support = rail || housing;
+    // Grip force leads the weight of the implement. At contact the fingers
+    // feel the load immediately, the wrists take up the remaining force.
+    const force = active ? clamp(pressure, 0, 1) : 0;
+    for (let d = 0; d < 5; d++) {
+      const delay = order[d],
+        t = phase - 0.016 * delay;
+      const strike = smoothstep(t, 0, 0.11) * (1 - smoothstep(t, 0.48, 0.87));
+      const open = smoothstep(raising, 0.035 + 0.068 * (4 - delay), 0.48 + 0.045 * (4 - delay));
+      const take = smoothstep(trigger, 0.04 * delay + (support ? 0.07 : 0), 0.42 + 0.07 * delay);
+      const squeeze = clamp(strike + 0.35 * recoil + 0.51 * take + 0.25 * force + 0.35 * load, 0, 1);
+      const base = HAND + 1 + 3 * d,
+        root = rig[base],
+        middle = rig[base + 1],
+        tip = rig[base + 2];
+      const rest = fingers[d][0];
       if (!d) {
-        // The thumb crosses the index diagonally and braces at the web.
-        bones[base].rotateZ(-0.14 + 0.064 * raising - 0.022 * load);
-        bones[base + 1].rotateY(-0.11);
-      } else {
-        const slope = (2.6 - d) * 0.019;
-        bones[base].rotateZ(slope);
-        bones[base + 1].rotateX(-slope * 0.52);
-        if (motor && d === 1) bones[base + 1].rotateY(-0.08 + 0.145 * trigger);
+        // Across the tips, not tucked inside them. The bail needs a shorter
+        // thumb reach; over the drill the web stays open to cup the housing.
+        const brace = 0.08 * squeeze - 0.23 * open;
+        root.position.copy(rest);
+        root.position.x += rail ? 0.005 : 0.003;
+        root.position.y += 0.003 - 0.002 * squeeze;
+        root.scale.set(rail ? 0.85 : housing ? 1.09 : 0.94, 1, rail ? 0.92 : 0.98);
+        root.quaternion.setFromAxisAngle(thumb, 0.52 * brace);
+        root.rotateZ((housing ? -0.05 : rail ? -0.085 : -0.14) + 0.1 * open);
+        middle.rotation.set(0, -0.12 + 0.4 * brace, -0.04 * squeeze);
+        tip.rotation.set(0.39 * brace, 0.55 * brace, 0);
+        continue;
       }
+      const small = d === 4,
+        button = motor && d === 1;
+      const press = button ? 0 : squeeze;
+      const w = (profile[0] + (small ? 0.102 : 0)) * (1 - 0.056 * press);
+      const h = (profile[1] + (small ? 0.164 : button ? 0.055 : 0)) * (1 - 0.026 * press);
+      // Compress towards the shaft, not the wrist pivot. A little padding
+      // bulges along the sides while the distal joint counter-rotates to
+      // keep the pad seated. The index slides with the power trigger.
+      let z = profile[3] + (rest.z + 0.081) * h;
+      if (profile === grips.axe) z -= 0.29 * (rest.y - 0.032);
+      if (button) z += 0.001 * tool.button.position.z - 0.008;
+      const y = 0.032 + (rest.y - 0.032) * (housing ? 1.01 : 0.932);
+      root.position.set(profile[2] + (rest.x + 0.006) * w, y + (button ? 0.0014 : 0), z);
+      root.scale.set(w, 1 + 0.034 * press, h);
+      const curl = 0.027 * press - (small ? 0.16 : 0.099) * open - (housing ? 0.038 : 0);
+      const slope = splay[d] * (1 + 0.49 * open);
+      root.rotation.set(0, curl * 0.65, slope);
+      middle.rotation.set(-slope * 0.52, curl * 0.85 - 0.08 * open, 0);
+      tip.rotation.set(0, -curl * 0.57 - 0.13 * open, -slope * 0.44);
     }
   }
 
@@ -620,7 +651,7 @@ export function createViewArm(view, aspect, hit, end) {
   function axePose(phase, recoil) {
     idle.add(axeRest);
     if (phase < HIGH) {
-      const t = smoothstep(phase, 0, HIGH);
+      const t = smoothstep(phase, 0.035, HIGH);
       wrist.lerpVectors(idle, raised, t);
       rotation.slerpQuaternions(rest, high, t);
     } else if (phase < LOW) {
@@ -648,7 +679,7 @@ export function createViewArm(view, aspect, hit, end) {
     const heavy = hold === holds.mallet;
     const wind = heavy ? 0.23 : 0.15,
       follow = heavy ? 0.53 : 0.64;
-    const draw = smoothstep(phase, 0, wind),
+    const draw = smoothstep(phase, 0.03, wind),
       strike = smoothstep(phase, wind, CONTACT);
     const torque = smoothstep(phase, CONTACT, follow),
       release = smoothstep(phase, follow, 1);
@@ -667,37 +698,82 @@ export function createViewArm(view, aspect, hit, end) {
     rotation.slerp(b, strike).slerp(hold.rest, release);
   }
 
-  function heldPose(hold, clock) {
+  // Rock the motor about the working end of the bar, then solve both wrists
+  // from that same pose. The faster chain buzz rides on a slower, uneven bite.
+  const rock = new T.Euler(0, 0, 0, 'YXZ');
+  function sawPose(clock, t, reduced) {
+    const motor = active ? (reduced ? 0.25 : 1) : 0,
+      bite = motor * load;
+    const chatter = Math.sin(124 * driveTime + 0.9 * Math.sin(21 * driveTime));
+    const sway = 0.68 * Math.sin(69 * driveTime + 0.76 * Math.sin(16 * driveTime)) + 0.32 * chatter;
+    const feed = 0.67 * Math.sin(34 * driveTime + 0.8 * sway) + 0.33 * Math.sin(91 * driveTime);
+    // The bar plunges as resistance gives way and settles by the next tooth.
+    const u = clamp((clock - breakTime) / 0.155, 0, 1);
+    const kick = motor * Math.sin(Math.PI * u) * (1 - u);
+    rock.set(
+      t * (0.023 * bite * feed - 0.062 * kick),
+      t * 0.024 * bite * sway,
+      -t * (0.0055 * motor * chatter + 0.036 * bite * sway + 0.043 * kick),
+    );
+    rotation.premultiply(a.setFromEuler(rock));
+    brace.copy(tool.tip).applyQuaternion(rotation).negate();
+    brace.x += 0.012 + 0.0008 * motor * chatter + 0.006 * bite * sway;
+    brace.y -= 0.014 + 0.005 * bite * chatter + 0.03 * kick - 0.018 * load;
+    brace.z -=
+      0.924 + 0.004 * motor * Math.sin(10 * driveTime) + 0.024 * bite * feed + 0.084 * kick - 0.036 * load;
+    roll = reduced || (load < 0.001 && !kick) ? 0 : t * (0.0036 * bite * sway + 0.004 * kick);
+  }
+  // Ball contacts measured from can-rattle.wav. The first strokes are slow,
+  // followed by three tighter reversals. Move the grip, not the camera.
+  const beats = [0, 0.081, 0.181, 0.316, 0.436, 0.576, 0.681, 0.781, 0.886, 0.986, shakeDuration];
+  function shakePose(age, reduced) {
+    let i = 1;
+    while (age > beats[i]) i++;
+    const u = (age - beats[i - 1]) / (beats[i] - beats[i - 1]);
+    const phase = (i - 1 + u) * Math.PI;
+    const envelope =
+      smoothstep(age, 0, 0.093) * (1 - smoothstep(age, 0.928, shakeDuration)) * (reduced ? 0.18 : 1);
+    const stroke = -Math.cos(phase) * envelope,
+      lag = Math.sin(phase) * envelope;
+    wrist.x -= 0.049 * envelope + 0.012 * stroke;
+    wrist.y += 0.041 * envelope + 0.038 * stroke;
+    wrist.z += 0.031 * stroke - 0.022 * envelope;
+    rock.set(0.19 * stroke - 0.061 * lag, -0.072 * envelope, 0.14 * envelope + 0.052 * lag);
+    rotation.multiply(a.setFromEuler(rock));
+  }
+  function heldPose(hold, clock, reduced) {
     const dt = clamp(clock - lastClock, 0, 0.1);
     load += (pressure - load) * (1 - Math.exp(-dt * (pressure > load ? 14 : 25)));
     if (active || trigger) {
       trigger = clamp(trigger + dt * (active ? 8 : -6), 0, 1);
       driveTime += dt * trigger * (hold === holds.spray ? 1 : 1 - 0.19 * load);
-      tool.drive(driveTime, trigger, pressure);
+      tool.drive(driveTime, trigger, pressure, surface);
     }
-    const t = smoothstep(trigger, 0, 1);
+    const t = smoothstep(trigger, 0.17, 1);
     rotation.slerpQuaternions(hold.rest, hold.work, t);
     wrist.copy(idle);
+    if (hold === holds.spray && clock - shakeTime < shakeDuration) shakePose(clock - shakeTime, reduced);
     if (!t) return;
     if (hold === holds.spray) {
       brace.set(0.174 + 0.002 * Math.sin(clock * 7), -0.137, -0.438);
+    } else if (hold === holds.saw) {
+      sawPose(clock, t, reduced);
     } else {
-      const sawing = hold === holds.saw;
-      const pulse = (0.35 + 0.85 * load) * Math.sin(driveTime * (sawing ? 124 : 96));
-      const feed = Math.sin(driveTime * (sawing ? 10 : 22)) * (0.32 + 0.68 * load);
+      const pulse = (0.35 + 0.85 * load) * Math.sin(driveTime * 96);
+      const feed = Math.sin(driveTime * 22) * (0.32 + 0.68 * load);
       const since = clock - breakTime;
       const give = since >= 0 && since < 0.23 ? Math.sin((Math.PI * since) / 0.23) * (1 - since / 0.23) : 0;
-      a.setFromAxisAngle(forward, (sawing ? 0.016 : 0.008) * pulse * t);
+      a.setFromAxisAngle(forward, 0.008 * pulse * t);
       rotation.premultiply(a);
       brace.copy(tool.tip).applyQuaternion(rotation).negate();
-      brace.x += sawing ? 0.012 + 0.002 * pulse : 0.009;
-      brace.y -= sawing ? 0.014 + 0.005 * feed + 0.036 * give - 0.018 * load : 0.006 + 0.001 * pulse;
-      brace.z -= (sawing ? 0.924 : 0.772) + (sawing ? 0.014 : 0.006) * feed + 0.061 * give - 0.036 * load;
+      brace.x += 0.009;
+      brace.y -= 0.006 + 0.001 * pulse;
+      brace.z -= 0.772 + 0.006 * feed + 0.061 * give - 0.036 * load;
     }
     wrist.lerp(brace, t);
   }
 
-  function update(age, brightness, gait, resistance, walk, clock = 0) {
+  function update(age, brightness, gait, resistance, walk, clock = 0, reduced = false) {
     const time = clamp(age / end, 0, 1),
       phase = time + warp * time * (1 - time);
     const wave = Math.sin(gait.phase) * gait.weight,
@@ -709,7 +785,7 @@ export function createViewArm(view, aspect, hit, end) {
     else {
       const hold = holds[tool.root.name];
       idle.add(hold.at);
-      if (tool.drive) heldPose(hold, clock);
+      if (tool.drive) heldPose(hold, clock, reduced);
       else strikePose(hold, phase, recoil);
     }
     lastClock = clock;
@@ -743,10 +819,21 @@ export function createViewArm(view, aspect, hit, end) {
       wrist.x += 0.055 * raising;
       rotation.premultiply(a.setFromAxisAngle(forward, 0.36 * raising));
     }
+    // A short wrist dip catches the weight after the last digit seats.
+    if (elapsed > 0.155 && elapsed < 0.34) {
+      const settle = Math.sin((Math.PI * (elapsed - 0.155)) / 0.185) * carry * weight;
+      wrist.y -= 0.009 * settle;
+      rotation.multiply(a.setFromAxisAngle(axis.set(1, 0, 0), -0.045 * settle));
+    }
     reach(bones, wrist, rotation, breath, wave, lift);
-    if (support?.group.visible) braceTool(holds[tool.root.name], breath, wave, lift);
-    if (pad?.visible) pad.morphTargetInfluences[0] = trigger;
-    else articulate(clock, phase, wave, recoil, raising);
+    if (support?.group.visible) {
+      braceTool(holds[tool.root.name], breath, wave, lift);
+      clasp(support.bones, tool.root.name === 'saw' ? grips.rail : grips.housing, phase, recoil, raising);
+    }
+    if (pad?.visible) {
+      pad.morphTargetInfluences[0] = trigger;
+      pad.morphTargetInfluences[1] = smoothstep(raising, 0.08, 0.65);
+    } else clasp(bones, grip, phase, recoil, raising);
 
     // Same sun vector as apartmentLight, transformed into the overlay camera.
     sky.position.set(-0.75, 1, 0);
@@ -761,5 +848,20 @@ export function createViewArm(view, aspect, hit, end) {
     key.intensity = 5.65 * brightness;
     if (walk) return tool?.plume?.(camera, walk);
   }
-  return { scene, camera, start, update, setTool, setActive, contact, reset, receiveSun };
+  return {
+    scene,
+    camera,
+    start,
+    update,
+    setTool,
+    setActive,
+    setSpray,
+    shake,
+    contact,
+    reset,
+    receiveSun,
+    get roll() {
+      return roll;
+    },
+  };
 }

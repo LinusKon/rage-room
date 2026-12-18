@@ -10,6 +10,7 @@ import { chairContact } from '../physics/furnishings.js';
 import { createSwing } from '../render/swing.js';
 import { createToolWheel } from './tool-wheel.js';
 import { spraySample, deposit } from '../materials/spray.js';
+import { createCan } from '../materials/spray-kit.js';
 import { advanceContact } from '../physics/tool-contact.js';
 import { buildRoom } from './room.js';
 import { contactLighting } from '../render/contact.js';
@@ -80,6 +81,7 @@ export async function play(data, { qa, audio, pause }) {
   const canvas = el('figure canvas'),
     stage = el('figure');
   const mode = 'walk';
+  const reduced = window.matchMedia('(prefers-reduced-motion: reduce)');
   const running = () => pause.state === 'running';
   const { atlas, recipe, regions } = data;
   const renderer = new T.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
@@ -116,6 +118,20 @@ export async function play(data, { qa, audio, pause }) {
   const hits = [],
     history = [],
     stages = new Map();
+  // Secondary impacts belong to the existing gesture. Replay the actual
+  // contact decal and electronic fault, never the impulse or its sound.
+  room.onImpact = (hit, now) => {
+    room.mark(hit, now);
+    if (hit.electric) {
+      const view = hit.point.clone().project(camera);
+      hit.u = 0.5 + 0.5 * view.x;
+      hit.v = 0.5 - 0.5 * view.y;
+      room.pulse(hit, now);
+    }
+    hits.push(hit);
+    mostRecent = now;
+    update();
+  };
   // Build Rapier's spatial index while every apartment collider is still
   // fixed. Otherwise the first strike pays for all 3,000+ inserts at once.
   if (equipment) chips.world.step();
@@ -140,6 +156,7 @@ export async function play(data, { qa, audio, pause }) {
     pushes = 0,
     raf = 0,
     frozen = 0;
+  const can = createCan(swing, audio);
   let sprayUntil = 0;
 
   function update() {
@@ -149,7 +166,10 @@ export async function play(data, { qa, audio, pause }) {
   function release() {
     if (!held) return;
     // Render the closing valve and the last mist without waking the room.
-    if (tool === 'spray') sprayUntil = poseTime + 0.2;
+    if (tool === 'spray') {
+      sprayUntil = poseTime + 0.2;
+      can.release(poseTime);
+    }
     held = null;
     swing.setActive(false);
     audio.motor(null);
@@ -157,6 +177,7 @@ export async function play(data, { qa, audio, pause }) {
   }
   function stop() {
     release();
+    can.reset();
     current = queued = null;
     room.pulse();
     audio.stop();
@@ -178,7 +199,7 @@ export async function play(data, { qa, audio, pause }) {
         stages.set(h.back.key, h.back.stage);
       }
       if (h.kind !== 'unknown') room.mark(h);
-      if (!h.rehit && !h.scoring) stages.set(h.key, h.stage);
+      if (!h.rehit && !h.scoring && !h.landing) stages.set(h.key, h.stage);
     }
     drapes?.restore(state.cloth);
     room.setLight(structure.lightLevel);
@@ -349,7 +370,7 @@ export async function play(data, { qa, audio, pause }) {
     if (painting ? held.elapsed < 1 / 60 : held.elapsed < 0) return;
     const hit = picker.at(0.5, 0.5, mode);
     const exposure = held.elapsed;
-    held.elapsed = painting ? 0 : Math.min(0, held.elapsed - (tool === 'saw' ? 0.22 : 0.165));
+    held.elapsed = painting ? 0 : Math.min(0, held.elapsed - (tool === 'saw' ? 0.09 : 0.165));
     if (!hit || hit.far) {
       held.last = null;
       held.sample = null;
@@ -360,8 +381,16 @@ export async function play(data, { qa, audio, pause }) {
     if (painting) {
       const prev = held.sample;
       const range = camera.position.distanceTo(hit.point);
-      swing.contactLoad(range);
-      const sample = spraySample(hit, range, prev, exposure);
+      const target = room.parts[hit.piece],
+        mesh = target.shards?.[hit.shard]?.mesh ?? target.mesh;
+      // The live normal carries rebound, the undeformed face carries dye.
+      hand
+        .copy(hit.localNormal)
+        .transformDirection(mesh.matrixWorld)
+        .transformDirection(camera.matrixWorldInverse);
+      if (hand.z < 0) hand.negate();
+      swing.contactLoad(range, false, hand);
+      const sample = spraySample(hit, range, prev, exposure, can.selected);
       held.sample = sample;
       if (!sample) return;
       held.stroke ??= { ...hit, tool, paint: [], effect: 'Fresh paint', broken: 0 };
@@ -379,11 +408,15 @@ export async function play(data, { qa, audio, pause }) {
     audio.motor(tool, true);
     advanceContact(held, hit, tool);
     strike(hit);
-    swing.contactLoad(0.4 + (0.6 * hit.pressure) / held.threshold, !!hit.broken);
+    if (!held) return; // Moving out of a newly exposed obstacle can release the trigger.
+    // A completed slit frees the bar even when no rigid piece fell away.
+    const slit = tool === 'saw' && hit.weave && !hit.scoring;
+    swing.contactLoad(0.4 + (0.6 * hit.pressure) / held.threshold, !!(hit.broken || slit));
   }
   function begin(aim, at = performance.now()) {
     if (drapes?.held || held || wheel?.open) return;
     if (continuous()) {
+      if (tool === 'spray') can.interrupt();
       held = { elapsed: tool === 'spray' ? 1 / 60 : 0, pressure: 0, saved: false };
       swing.setActive(true);
       audio.motor(tool, false);
@@ -401,9 +434,9 @@ export async function play(data, { qa, audio, pause }) {
     stage.classList.remove('aiming');
     dirty = true;
   }
-  function move(pos, dx, dz, radius) {
+  function move(pos, dx, dz, radius, level) {
     if (!structure.count && !structure.free && !chips.size) return;
-    const handle = chips.sweep(pos, dx, dz, radius);
+    const handle = chips.sweep(pos, dx, dz, radius, level);
     if (handle === undefined) return;
     mostRecent = clock;
     pushes++;
@@ -454,10 +487,13 @@ export async function play(data, { qa, audio, pause }) {
     wheel = createToolWheel({
       stage,
       canvas,
+      can,
+      applySpray: (choice) => can.select(choice, poseTime),
       enabled: running,
       openChange(open) {
         if (open) {
-          input.halt();
+          input.halt(true);
+          can.interrupt();
           current = queued = null;
           swing.reset();
         }
@@ -465,9 +501,11 @@ export async function play(data, { qa, audio, pause }) {
       },
       select(id) {
         release();
+        can.interrupt();
         current = queued = null;
         tool = id;
         swing.setTool(tool, poseTime);
+        audio.score(tool === 'spray');
         dirty = true;
       },
     });
@@ -479,7 +517,11 @@ export async function play(data, { qa, audio, pause }) {
   renderer.shadowMap.needsUpdate = true;
   stage.classList.add('walking');
   update();
-  if (qa)
+  if (qa) {
+    // Runtime copies such as the inner oven pane share their source's packed ID.
+    const packed = new Set();
+    for (const part of room.parts) if (part?.nativePart != null) packed.add(part.nativePart);
+    const packedParts = packed.size;
     window.__rage = (u, v) =>
       u !== undefined
         ? picker.at(u, v, mode)
@@ -495,6 +537,7 @@ export async function play(data, { qa, audio, pause }) {
             variant: current?.variant,
             tool,
             wheel: !!wheel?.open,
+            spray: { ...can.selected, shaking: can.shaking },
             held: !!held,
             undo: history.length,
             hits: hits.map(
@@ -540,20 +583,22 @@ export async function play(data, { qa, audio, pause }) {
             models: room.byId.size,
             studio: !!data.room.studio,
             parts: room.selected.length,
+            packedParts,
             loose: structure.count,
             chips: chips.size,
             drapes: drapes?.metrics(),
             ...structure.metrics(),
           };
+  }
 
   let poseTime = 0,
     lastPose = 0,
     nextReticle = 0,
     reticlePending = false;
   const showArm = () => !drapes?.held;
-  const poseArm = (age) => swing.pose(age, 0.49 + 0.51 * room.power.value, input.gait, camera, poseTime);
-  function render(age) {
-    if (room.windows.length) audio.courtyard(room.windows, camera.position);
+  const poseArm = (age) =>
+    swing.pose(age, 0.49 + 0.51 * room.power.value, input.gait, camera, poseTime, reduced.matches);
+  function renderRoom(mist) {
     const lit = room.shell.visible;
     if (lit) {
       // A restored rug has new geometry. Resolve its bounds before lighting,
@@ -567,14 +612,19 @@ export async function play(data, { qa, audio, pause }) {
     }
     // Keep the vapour in the depth-tested room pass, out of the mirror,
     // shadow and hand passes. Only the hand and can clear scene depth.
-    const arm = showArm(),
-      mist = arm && poseArm(age);
     if (mist) scene.add(mist);
     if (lit) sight?.cull(renderer.shadowMap.needsUpdate);
     renderer.render(scene, camera);
     sight?.restore();
     if (mist) scene.remove(mist);
-    if (lit) contact.finish();
+    if (lit) contact.finish(input.gait.travel);
+  }
+  function render(age) {
+    if (room.windows.length) audio.courtyard(room.windows, camera.position);
+    const arm = showArm(),
+      mist = arm && poseArm(age);
+    if (arm && held && tool === 'saw') swing.withVibration(camera, renderRoom);
+    else renderRoom(mist);
     if (arm) swing.draw(renderer);
   }
   function wake() {
@@ -596,6 +646,7 @@ export async function play(data, { qa, audio, pause }) {
     }
     input.step(dt);
     poseTime += dt;
+    if (tool === 'spray') can.step(poseTime, dt, !!held);
     let age = current ? Math.max(0, (at - current.at) * 0.001) : Infinity;
     if (current || held) dirty = true;
     const simulating = clock - mostRecent < 6 || structure.awake;
@@ -648,7 +699,11 @@ export async function play(data, { qa, audio, pause }) {
       lastPose = at;
       if (dirty || structure.awake) reticlePending = true;
       dirty = false;
-    } else if (data.room.studio?.view && room.shell.visible && at - lastPose >= 1000 / 30 - 0.5) {
+    } else if (
+      data.room.studio?.view &&
+      room.shell.visible &&
+      (can.shaking || at - lastPose >= 1000 / 30 - 0.5)
+    ) {
       // Only the glove is breathing. Redisplay the cached colour and contact
       // buffers; do not rerun physics, the room, the mirror or the shadow pass.
       contact.resolve();
@@ -684,6 +739,7 @@ export async function play(data, { qa, audio, pause }) {
       raf = 0;
       wheel?.cancel();
       input.halt();
+      can.interrupt();
     }
   });
   if (equipment) {
@@ -713,8 +769,10 @@ export async function play(data, { qa, audio, pause }) {
     const triangle = new T.Float32BufferAttribute([0, 0, 0, 1, 0, 0, 0, 1, 0], 3);
     crack.setAttribute('position', triangle);
     crack.setAttribute('color', triangle);
+    crack.setAttribute('uv', new T.Float32BufferAttribute([0, 0, 1, 0, 0, 1], 2));
     variants.add(film, new T.Mesh(crack, crackMaterial()));
     room.devices.prime(variants, crack);
+    room.textiles.prime(variants, crack);
     renderer.setRenderTarget(contact.frame);
     try {
       await renderer.compileAsync(variants, camera, scene);

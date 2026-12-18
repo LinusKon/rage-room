@@ -241,9 +241,20 @@ function loftContact(duvet, knit) {
     offsets[index + 1] = v.y;
     offsets[index + 2] = v.z;
   }
+  let version, attached;
   return (position) => {
     const g = duvet.part.mesh.geometry,
       skin = g.attributes.position;
+    // The solver keeps its original grid, but the coverlet should not
+    // float on missing down. Rebuild the support mask only on a recut.
+    if (version !== g.index.version) {
+      version = g.index.version;
+      if (g.drawRange.count < g.index.count) {
+        attached ??= new Uint8Array(2 * duvet.layer);
+        attached.fill(0);
+        for (let i = 0; i < g.drawRange.count; i++) attached[g.index.array[i]] = 1;
+      } else attached = undefined;
+    }
     bins.fill(-1);
     let n = 0;
     for (let j = 0; j < duvet.rows; j += 3)
@@ -251,9 +262,10 @@ function loftContact(duvet, knit) {
         const index = j * duvet.cols + i;
         a.fromBufferAttribute(skin, index);
         b.fromBufferAttribute(skin, index + duvet.layer);
-        v.subVectors(b, a).multiplyScalar(0.5).clampLength(0, 0.031);
-        insert(n++, a.add(v));
-        insert(n++, b.sub(v));
+        v.subVectors(b, a).multiplyScalar(0.5);
+        if (v.lengthSq() > 0.031 ** 2) v.setLength(0.031);
+        if (!attached || attached[index]) insert(n++, a.add(v));
+        if (!attached || attached[index + duvet.layer]) insert(n++, b.sub(v));
       }
     // A shared, interpolated offset for both skins and split welt vertices
     // keeps the knit thickness and torn lips intact, even on steep ridges.
@@ -532,6 +544,8 @@ export function createDrapes(parts, redraw) {
     const knit = p.role === 'sock' || p.role === 'scarf' || p.role === 'faceCloth';
     const radius = (knit ? 0.12 : sheet.article ? 0.17 : 0.31) * spread;
     const force = kick * strength * (0.55 + 0.22 * Math.min(hit.stage, 4));
+    const saw = hit.tool === 'saw',
+      feed = hit.seam?.feed;
     if (sheet.hooks?.length && hit.stage >= 2 && p.box.max.y - hit.localPoint.y < 0.12) {
       const hook = sheet.hooks.reduce((a, b) =>
         a.bind.distanceToSquared(hit.localPoint) < b.bind.distanceToSquared(hit.localPoint) ? a : b,
@@ -565,9 +579,19 @@ export function createDrapes(parts, redraw) {
       if (d > radius) continue;
       n.free = true;
       const f = (1 - (d * d) / (radius * radius)) ** 2 * dt * force;
-      n.old.x += (hit.nx ?? 0) * f * (knit ? 0.84 : 0.63);
-      n.old.z += (hit.nz ?? 0) * f * (knit ? 0.84 : 0.63);
-      n.old.y -= f * lift * (knit ? 1.06 : sheet.article ? 0.52 : 1.15);
+      if (saw) {
+        // One short tooth catch, not continuous acceleration. Pull back
+        // towards the operator and loft alternate folds at different rates.
+        const pull = Math.min(f, 0.014),
+          snag = 0.94 + 0.37 * Math.sin(43 * n.bind.x + 29 * n.bind.z + hit.stage);
+        n.old.x += pull * (feed?.x ?? -(hit.nx ?? 0)) * snag;
+        n.old.z += pull * (feed?.z ?? -(hit.nz ?? 0)) * snag;
+        n.old.y -= Math.min(0.017, pull * lift * snag * (sheet.article ? 0.83 : 1.42));
+      } else {
+        n.old.x += (hit.nx ?? 0) * f * (knit ? 0.84 : 0.63);
+        n.old.z += (hit.nz ?? 0) * f * (knit ? 0.84 : 0.63);
+        n.old.y -= f * lift * (knit ? 1.06 : sheet.article ? 0.52 : 1.15);
+      }
     }
   }
   function substep(target, first) {
@@ -810,6 +834,7 @@ export function createDrapes(parts, redraw) {
     lostSupport,
     metrics,
     vertices: (p) => sheets.get(p)?.xyz,
+    layer: (p) => sheets.get(p)?.layer,
     get held() {
       return !!held;
     },

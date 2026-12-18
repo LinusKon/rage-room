@@ -81,6 +81,9 @@ function sector(frame, front, depth, ring, id, print) {
   g.setAttribute('outside', outside);
   g.setAttribute('partId', new BufferAttribute(new Uint16Array(vertices).fill(id), 1));
   if (uv) g.setAttribute('uv', uv);
+  // Keep the convex footprint for later passes. A tilted leaf's AABB can
+  // cover most of the hole even when the glass ends well outside the cut.
+  g.userData.footprint = ring;
   g.setIndex(indices);
   g.computeBoundingBox();
   return g;
@@ -118,7 +121,7 @@ function outline(corners, sites, site) {
 
 // Crush only the small contact core. A wider ring remains attached to the
 // polarizer until the next blow opens the diffuser and backing together.
-function cells(width, height, center, glass, rng, hit, u, v) {
+function cells(width, height, center, glass, rng, hit) {
   const sites = [center],
     count = glass ? 48 : 32;
   function clearance(point) {
@@ -139,41 +142,14 @@ function cells(width, height, center, glass, rng, hit, u, v) {
         sites.push(p);
     }
   }
-  let loose;
-  if (hit.localKerf) {
-    // Three rows of Voronoi sites. Only the central row leaves the panel;
-    // the two flanking rows bound a narrow, continuous slot at the bezel.
-    const direction = new Vector2(hit.localKerf.dot(u), hit.localKerf.dot(v)).normalize();
-    if (!direction.lengthSq()) direction.y = 1;
-    const side = new Vector2(-direction.y, direction.x);
-    for (const offset of [0, -0.017, 0.017]) {
-      for (let i = -4; i <= 4; i++) {
-        const p = center
-          .clone()
-          .addScaledVector(direction, 0.031 * i)
-          .addScaledVector(side, offset);
-        if (
-          p.x < 0.001 ||
-          p.x > width - 0.001 ||
-          p.y < 0.001 ||
-          p.y > height - 0.001 ||
-          clearance(p) < 0.001 ** 2
-        )
-          continue;
-        sites.push(p);
-      }
-      if (!offset) loose = sites.length;
-    }
-  } else if (hit.tool === 'drill') ring(8, 0.023);
+  if (hit.tool === 'drill') ring(8, 0.023);
   else {
     ring(5, glass ? 0.009 : 0.043);
     ring(10, glass ? 0.019 : 0.091);
   }
-  loose ??= hit.tool === 'drill' ? 1 : sites.length;
-  if (!hit.localKerf) {
-    if (glass) ring(12, 0.055);
-    ring(10, glass ? 0.156 : 0.171);
-  }
+  const loose = hit.tool === 'drill' ? 1 : sites.length;
+  if (glass) ring(12, 0.055);
+  ring(10, glass ? 0.156 : 0.171);
   // Spread the rest over the intact stock rather than running triangular
   // slivers from the hole to the bezel. A corner uses the same body budget.
   const candidate = new Vector2();
@@ -193,20 +169,9 @@ function cells(width, height, center, glass, rng, hit, u, v) {
   return { sites, loose };
 }
 
-export function cutLaminate(p, frame, hit) {
-  const { origin, u, v, n, width, height } = frame,
-    g = p.mesh.geometry,
-    glass = p.kind === 'screen';
-  const print = printUV(g, frame),
-    rng = createRng(hit.seed);
-  const delta = hit.localPoint.clone().sub(origin);
-  const x = MathUtils.clamp(u.dot(delta), 0, width),
-    y = MathUtils.clamp(v.dot(delta), 0, height);
-  const center = new Vector2(
-    MathUtils.clamp(x, 0.002, width - 0.002),
-    MathUtils.clamp(y, 0.002, height - 0.002),
-  );
-  const { position } = g.attributes;
+function depths(g, { origin, n }) {
+  const { position } = g.attributes,
+    delta = new Vector3();
   let max = -Infinity,
     min = Infinity;
   for (let i = 0; i < position.count; i++) {
@@ -214,10 +179,32 @@ export function cutLaminate(p, frame, hit) {
     min = Math.min(min, z);
     max = Math.max(max, z);
   }
-  const front = origin.clone().addScaledVector(n, max),
+  return { min, max };
+}
+
+const stock = ({ width, height }) => [
+  new Vector2(),
+  new Vector2(width, 0),
+  new Vector2(width, height),
+  new Vector2(0, height),
+];
+
+export function cutLaminate(p, frame, hit) {
+  const { origin, u, v, n, width, height } = frame,
+    g = p.mesh.geometry,
+    glass = p.kind === 'screen';
+  const print = printUV(g, frame),
+    rng = createRng(hit.seed);
+  const delta = hit.localPoint.clone().sub(origin);
+  const center = new Vector2(
+    MathUtils.clamp(u.dot(delta), 0.002, width - 0.002),
+    MathUtils.clamp(v.dot(delta), 0.002, height - 0.002),
+  );
+  const { min, max } = depths(g, frame),
+    front = origin.clone().addScaledVector(n, max),
     chunks = [];
-  const corners = [new Vector2(), new Vector2(width, 0), new Vector2(width, height), new Vector2(0, height)];
-  const { sites, loose } = cells(width, height, center, glass, rng, hit, u, v);
+  const corners = stock(frame);
+  const { sites, loose } = cells(width, height, center, glass, rng, hit);
   for (let i = 0; i < sites.length; i++) {
     const ring = outline(corners, sites, sites[i]);
     const chunk = sector(frame, front, max - min, ring, p.index, print);
@@ -225,4 +212,127 @@ export function cutLaminate(p, frame, hit) {
     chunks.push(chunk);
   }
   return chunks;
+}
+
+// Split both neighbours at the very same edge, including a blade through
+// a corner. Snapping distances avoids zero-length edges on the Float32 mesh.
+function split(ring, axis, offset) {
+  const low = [],
+    high = [];
+  const side = (p) => {
+    const d = axis.dot(p) - offset;
+    return Math.abs(d) < 1e-6 ? 0 : d;
+  };
+  let a = ring.at(-1),
+    da = side(a);
+  for (const b of ring) {
+    const db = side(b);
+    if (da * db < 0) {
+      const cross = a.clone().lerp(b, da / (da - db));
+      low.push(cross);
+      high.push(cross);
+    }
+    if (db <= 0) low.push(b);
+    if (db >= 0) high.push(b);
+    a = b;
+    da = db;
+  }
+  return [low, high];
+}
+
+function bands(ring, axis, levels) {
+  const out = [];
+  for (const level of levels) {
+    if (ring.length < 3) break;
+    const [lo, hi] = split(ring, axis, level);
+    out.push(lo);
+    ring = hi;
+  }
+  out.push(ring);
+  return out;
+}
+
+// Separating axes of a convex sector and the rectangular kerf. Merely
+// touching a shared edge must not release the next plate on a repeat hit.
+function crossed(ring, mid, along, across, span, width) {
+  let a = ring.at(-1),
+    left = Infinity,
+    right = -Infinity,
+    bottom = Infinity,
+    top = -Infinity;
+  for (const b of ring) {
+    const dx = b.x - a.x,
+      dy = b.y - a.y,
+      x = b.x - mid.x,
+      y = b.y - mid.y;
+    const reach =
+      Math.abs(dx * along.y - dy * along.x) * span + Math.abs(dx * across.y - dy * across.x) * width;
+    if (dy * x - dx * y + reach <= 1e-9) return false;
+    const s = x * along.x + y * along.y,
+      t = x * across.x + y * across.y;
+    left = Math.min(left, s);
+    right = Math.max(right, s);
+    bottom = Math.min(bottom, t);
+    top = Math.max(top, t);
+    a = b;
+  }
+  return left < span - 1e-6 && right > 1e-6 - span && bottom < width - 1e-6 && top > 1e-6 - width;
+}
+
+// A single bar passes through all three sheets. Project both faces of each
+// layer along the pick ray so even a raking view sees the board, not a lip
+// of diffuser. Only the middle strip ejects; each plate costs <=25 bodies
+// once. Further passes unseat intersected cells rather than subdividing them.
+export function sawStack(layers, frame, hit) {
+  const { origin, u, v, n } = frame,
+    at = hit.localPoint.clone().sub(origin);
+  const dir = hit.localKerf ?? v,
+    along = new Vector2(dir.dot(u), dir.dot(v)).normalize();
+  if (!along.lengthSq()) along.y = 1;
+  const across = new Vector2(-along.y, along.x),
+    center = new Vector2(at.dot(u), at.dot(v));
+  const ray = hit.inward?.clone().transformDirection(layers[0].mesh.matrix.clone().invert());
+  // At a near-parallel edge, the usable length of the bar limits its
+  // travel across the 18 mm stack; an infinite ray would tear out a rail.
+  const slope =
+    ray && Math.abs(ray.dot(n)) > 0.001
+      ? new Vector2(ray.dot(u), ray.dot(v)).divideScalar(ray.dot(n)).clampLength(0, 10)
+      : new Vector2();
+  const parts = [];
+  for (const p of layers) {
+    if (p.loose && !p.shards) continue;
+    const g = p.mesh.geometry,
+      { min, max } = depths(g, frame);
+    const mid = center.clone().addScaledVector(slope, (max + min) * 0.5 - at.dot(n));
+    const span = 0.155 + Math.abs(along.dot(slope)) * (max - min) * 0.5;
+    const width = 0.016 + Math.abs(across.dot(slope)) * (max - min) * 0.5;
+    const x = mid.dot(along),
+      y = mid.dot(across);
+    if (p.shards) {
+      for (const q of p.shards) {
+        if (!q.loose && crossed(q.mesh.geometry.userData.footprint, mid, along, across, span, width))
+          parts.push(q);
+      }
+      continue;
+    }
+    const sheet = stock(frame);
+    if (!crossed(sheet, mid, along, across, span, width)) continue;
+    const chunks = [],
+      front = origin.clone().addScaledVector(n, max),
+      print = printUV(g, frame);
+    const rows = bands(sheet, along, [x - span, x - span / 3, x + span / 3, x + span]);
+    const edges = [y - width - 0.12, y - width, y + width, y + width + 0.12];
+    for (const [i, row] of rows.entries()) {
+      if (row.length < 3) continue;
+      for (const [j, ring] of bands(row, across, edges).entries()) {
+        if (ring.length < 3) continue;
+        const chunk = sector(frame, front, max - min, ring, p.index, print);
+        chunk.userData.seated = i === 0 || i === 4 || j !== 2;
+        chunks.push(chunk);
+      }
+    }
+    (hit.deviceCuts ??= new Map()).set(p, chunks);
+    parts.push(p);
+  }
+  return parts;
 }

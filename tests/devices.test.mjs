@@ -382,16 +382,25 @@ test('a real aperture through the TV first reaches the light guide, then the pop
   assert.ok(strike(screen, at).electric);
 });
 
-test('the chain opens a slot across the TV, the bit punches a spot, and each tool can reach the diffuser', async (t) => {
+const saw = {
+  pressure: 6,
+  localKerf: new T.Vector3(0, 1, 0),
+  localNormal: new T.Vector3(0, 0, 1),
+  cut: { angle: 0, radius: 0.18 },
+};
+
+test('the chain opens the entire TV stack; the bit punches only a spot in the glass', async (t) => {
   const { add, physical } = device('tv', 'tv');
   const screen = add('screen', 'display', box(0, 1, 0, 1.098, 0.618, 0.005));
   const guide = add('plastic', 'lightGuide', box(0, 1, -0.006, 1.098, 0.618, 0.006));
+  const back = add('plastic', 'backlight', box(0, 1, -0.013, 1.098, 0.618, 0.006));
+  const board = add('plastic', 'circuit', box(0, 1, -0.02, 0.35, 0.25, 0.004));
   const { strike, save, restore } = await physical(t),
     rest = save();
   const at = new T.Vector3(0, 1, 0.0025);
   function trace(x, y) {
     const ray = new T.Raycaster(new T.Vector3(x, y, 0.1), new T.Vector3(0, 0, -1));
-    const meshes = [screen, guide]
+    const meshes = [screen, guide, back, board]
       .flatMap((p) => p.shards ?? [p])
       .filter((p) => !p.loose)
       .map((p) => p.mesh);
@@ -402,18 +411,97 @@ test('the chain opens a slot across the TV, the bit punches a spot, and each too
     if (tool === 'saw' || tool === 'drill') contact.cut = { angle: 0, radius: 0.1 };
     if (tool === 'saw') contact.localKerf = new T.Vector3(0, 1, 0);
     let event = strike(screen, at, tool, undefined, contact);
-    if (event.deviceHeld) event = strike(screen, at, tool, undefined, contact);
+    if (event.deviceHeld && tool !== 'saw') event = strike(screen, at, tool, undefined, contact);
     assert.ok(event.electric && event.broken, tool);
-    assert.equal(trace(0, 1), guide.mesh, tool);
-    assert.ok(!guide.loose && screen.shards.some((q) => !q.loose), tool);
     if (tool === 'saw') {
-      assert.equal(trace(0, 1.093), guide.mesh);
-      assert.notEqual(trace(0.035, 1), guide.mesh);
+      for (const y of [0.9, 1, 1.093]) assert.equal(trace(0, y), board.mesh);
+      assert.equal(trace(0.035, 1).userData.part, screen);
+      for (const p of [screen, guide, back])
+        assert.ok(p.shards.some((q) => q.loose) && p.shards.some((q) => !q.loose));
+    } else {
+      assert.equal(trace(0, 1), guide.mesh, tool);
+      assert.ok(!guide.loose && screen.shards.some((q) => !q.loose), tool);
     }
     if (tool === 'drill') assert.notEqual(trace(0, 1.03), guide.mesh);
     restore(rest);
     assert.equal(trace(0, 1), screen.mesh);
+    assert.ok(!screen.shards && !guide.shards && !back.shards);
   }
+});
+
+test('a grazing diagonal saw pass reaches the PCB, can widen beside the slot and cannot propagate from debris', async (t) => {
+  const { add, physical } = device('tv', 'tv');
+  const screen = add('screen', 'screen', box(0, 1, 0, 1.098, 0.618, 0.005));
+  const guide = add('plastic', 'lightGuide', box(0, 1, -0.006, 1.098, 0.618, 0.006));
+  const back = add('plastic', 'backlight', box(0, 1, -0.013, 1.098, 0.618, 0.006));
+  const pcb = add('plastic', 'circuit', box(0, 1, -0.021, 0.56, 0.33, 0.004));
+  const rear = add('plastic', 'housing', box(0, 1, -0.027, 1.119, 0.646, 0.005));
+  const { strike, save, restore, fx, structure } = await physical(t),
+    rest = save();
+  const at = new T.Vector3(-0.09, 1, 0.0025),
+    inward = new T.Vector3(1.7, -0.4, -1).normalize();
+  const localKerf = new T.Vector3(0.6, 0.8, 0),
+    contact = { ...saw, inward, localKerf };
+  function trace(point) {
+    const ray = new T.Raycaster(point.clone().addScaledVector(inward, -0.2), inward);
+    const surfaces = [screen, guide, back, pcb, rear].flatMap((p) => p.shards ?? [p]).filter((p) => !p.loose);
+    return ray.intersectObjects(
+      surfaces.map((p) => p.mesh),
+      false,
+    )[0].object;
+  }
+  const partial = {
+    ...contact,
+    scoring: true,
+    id: screen.id,
+    piece: screen.index,
+    tool: 'saw',
+    localPoint: at,
+  };
+  fx.contact(partial);
+  assert.ok(!partial.deviceRelease && !partial.electric && !partial.film);
+  const front = strike(screen, at, 'saw', undefined, contact);
+  assert.ok(front.electric && front.film.guide && !pcb.loose && !rear.loose);
+  for (const d of [-0.12, 0, 0.12]) assert.equal(trace(at.clone().addScaledVector(localKerf, d)), pcb.mesh);
+  const first = save(),
+    extra = structure.metrics().extra;
+  const debris = { ...partial, scoring: false, shard: screen.shards.findIndex((q) => q.loose) };
+  fx.contact(debris);
+  assert.ok(!debris.deviceRelease && !debris.film);
+  const next = at.clone().add(new T.Vector3(0.078, -0.0585, 0)),
+    edge = trace(next);
+  assert.equal(edge.userData.part, screen);
+  const more = strike(screen, next, 'saw', edge.userData.shard, contact);
+  assert.ok(more.broken && !more.electric);
+  assert.equal(trace(next), pcb.mesh);
+  assert.equal(structure.metrics().extra, extra);
+  restore(first);
+  assert.equal(trace(next), edge);
+  assert.equal(trace(at), pcb.mesh);
+  restore(rest);
+  assert.equal(trace(at), screen.mesh);
+  const cover = strike(rear, rear.center, 'saw', undefined, saw);
+  assert.ok(!cover.electric && !cover.film && !screen.loose && !guide.loose);
+});
+
+test('a saw through a falling TV leaves no fixed glass in mid-air; undo restores the moving assembly', async (t) => {
+  const { add, physical } = device('tv', 'tv');
+  const screen = add('screen', 'screen', box(0, 1, 0, 1.098, 0.618, 0.005));
+  const guide = add('plastic', 'lightGuide', box(0, 1, -0.006, 1.098, 0.618, 0.006));
+  const rear = add('plastic', 'housing', box(0, 1, -0.016, 1.119, 0.646, 0.005));
+  const foot = add('metal', 'stand', box(0.37, 0.64, 0, 0.03, 0.072, 0.031));
+  const { strike, save, restore, structure } = await physical(t);
+  strike(foot);
+  for (let i = 0; i < 4; i++) structure.step();
+  structure.draw();
+  const before = save(),
+    pose = screen.mesh.matrix.clone();
+  assert.ok(screen.free && !pose.equals(new T.Matrix4()));
+  const cut = strike(screen, new T.Vector3(0, 1, 0.0025), 'saw', undefined, saw);
+  assert.ok(cut.electric && screen.loose && guide.loose && rear.free && !rear.loose);
+  for (const p of [screen, guide]) assert.ok((p.shards ?? [p]).every((q) => q.loose));
+  restore(before);
+  assert.ok(screen.free && guide.free && !screen.shards && !guide.shards && screen.mesh.matrix.equals(pose));
 });
 
 test('a corner puncture clips its cells to the bezel without dropping the rest of the glass', async (t) => {
@@ -521,6 +609,47 @@ test('laptop liner and cracked screen share a pin; next keyboard strike exposes 
   assert.ok(!lid.loose && screen.mesh.matrix.equals(new T.Matrix4()));
 });
 
+test('sawing the keyboard opens the pan without a phantom screen hit; a tilted display takes its pin instead', async (t) => {
+  const { add, physical } = device('monitor', 'laptop');
+  const pan = add('metal', 'base', box(0, 0.81, 0, 0.34, 0.005, 0.23));
+  const board = add('plastic', 'circuit', box(0, 0.815, 0.05, 0.29, 0.002, 0.11));
+  const deck = add('metal', 'keyboardDeck', box(0, 0.82, 0, 0.34, 0.002, 0.228));
+  const bed = add('metal', 'keyboard', box(0, 0.822, 0.05, 0.29, 0.001, 0.11));
+  const keys = add(
+    'plastic',
+    'body',
+    mergeGeometries(
+      Array.from({ length: 11 }, (_, i) => box((i - 5) * 0.019, 0.824, 0.05, 0.015, 0.002, 0.013)),
+    ),
+  );
+  const pin = add('metal', 'hinge', box(0, 0.824, -0.109, 0.277, 0.01, 0.01));
+  const lid = add('metal', 'lid', box(0, 0.93, -0.112, 0.338, 0.224, 0.005));
+  const liner = add('plastic', 'lid', box(0, 0.93, -0.108, 0.334, 0.219, 0.0015));
+  const screen = add('screen', 'screen', box(0, 0.93, -0.106, 0.32, 0.2, 0.0015));
+  const { strike, save, restore, fx } = await physical(t),
+    rest = save();
+  const at = new T.Vector3(0.057, 0.825, 0.05);
+  const hit = strike(keys, at, 'saw', undefined, {
+    ...saw,
+    localKerf: new T.Vector3(0, 0, 1),
+    localNormal: new T.Vector3(0, 1, 0),
+  });
+  assert.ok(hit.electric && !hit.film && !hit.deviceHeld && keys.loose && deck.shards && bed.shards);
+  assert.ok(!board.loose && !pan.loose && !pin.loose && !screen.loose && !lid.loose);
+  restore(rest);
+  assert.ok(!keys.loose && !deck.shards && !bed.shards);
+  strike(lid);
+  fx.tick(1.15);
+  const bent = save(),
+    pose = screen.mesh.matrix.clone();
+  const tear = strike(screen, new T.Vector3(0, 0.93, -0.10525), 'saw', undefined, saw);
+  assert.ok(
+    tear.electric && tear.film && screen.loose && liner.loose && pin.loose && !deck.loose && !pan.loose,
+  );
+  restore(bent);
+  assert.ok(!screen.loose && !pin.loose && screen.mesh.matrix.equals(pose));
+});
+
 test('router vents free the combs but retain one real clip; a circuit hit takes the clip and cuts power', async (t) => {
   const { add, physical } = device('prop', 'router');
   add('plastic', 'routerCase', box(0, 0.82, 0, 0.21, 0.005, 0.127));
@@ -539,7 +668,12 @@ test('router vents free the combs but retain one real clip; a circuit hit takes 
   });
   const { strike, fx, save, restore } = await physical(t);
   const at = new T.Vector3(-0.068, 0.8525, 0),
-    first = strike(cover, at);
+    rest = save();
+  strike(cover, at, 'saw', undefined, saw);
+  assert.ok(cover.shards.every((q) => q.loose) && !pcb.loose && !antennas[1].loose);
+  restore(rest);
+  assert.ok(!cover.shards && !cover.loose);
+  const first = strike(cover, at);
   fx.tick(1.23);
   assert.ok(!first.electric && !pcb.loose);
   assert.ok(antennas[0].center.y < 0.89 && antennas[1].center.y > 0.9);
@@ -713,4 +847,69 @@ test('only refrigerator controls share a fault, not the door, shelf, or another 
   fx.clear();
   assert.ok(status.base.color.equals(lit));
   assert.ok(strike(control, 1).hit.electric);
+});
+
+test('the chain follows local fittings and separates the powered subassembly in one pass', () => {
+  const router = device('prop', 'router');
+  router.add('plastic', 'routerCase', box(0, 0.8, 0, 0.2, 0.01, 0.15));
+  const pins = [-0.073, 0.073].map((x) =>
+    router.add('plastic', 'pivot', box(x, 0.81, -0.074, 0.01, 0.012, 0.016)),
+  );
+  const masts = pins.map((q) =>
+    router.add('plastic', 'aerial', box(q.center.x, 0.884, -0.074, 0.008, 0.136, 0.008)),
+  );
+  const cut = router.start().strike(masts[0], 1, masts[0].center, 'saw');
+  assert.deepEqual(cut.released, new Set([pins[0], masts[0]]));
+  assert.ok(!cut.hit.electric);
+  const receiver = device('prop', 'receiver');
+  const chassis = receiver.add('metal', 'case', box(0, 0.8, 0, 0.45, 0.1, 0.3));
+  const tuner = receiver.add('plastic', 'tuner', box(0, 0.81, 0.16, 0.205, 0.031, 0.003));
+  const scale = receiver.add('plastic', 'scale', box(0.04, 0.81, 0.163, 0.002, 0.012, 0.001));
+  const front = receiver.add('metal', 'faceplate', box(0, 0.8, 0.155, 0.45, 0.1, 0.009));
+  const knob = receiver.add('metal', 'dial', box(0.17, 0.81, 0.17, 0.03, 0.03, 0.024));
+  const amp = receiver.start(),
+    fault = amp.strike(scale, 1, scale.center, 'saw');
+  assert.ok(
+    fault.hit.electric &&
+      fault.released.has(tuner) &&
+      fault.released.has(scale) &&
+      !fault.released.has(chassis),
+  );
+  amp.fx.clear();
+  assert.deepEqual(amp.strike(chassis, 1, chassis.center, 'saw').released, new Set([chassis, tuner, scale]));
+  amp.fx.clear();
+  assert.deepEqual(amp.strike(front, 1, front.center, 'saw').released, new Set([front, tuner, scale, knob]));
+  const fridge = device('cabinet', 'fridge');
+  const control = fridge.add('plastic', 'thermostat', box(0, 1.14, 0.54, 0.456, 0.108, 0.076));
+  const board = fridge.add('plastic', 'circuit', box(0, 1.14, 0.58, 0.26, 0.072, 0.008));
+  const chip = fridge.add('plastic', 'chip', box(0, 1.14, 0.59, 0.032, 0.04, 0.008));
+  const grille = fridge.add('metal', 'compressor', box(0, 0.047, 0.571, 0.57, 0.074, 0.014));
+  const motor = fridge.add('metal', 'compressorMotor', box(0, 0.045, 0.317, 0.2, 0.07, 0.2));
+  fridge.add('metal', 'fridgeDoor', box(0, 0.7, 0.6, 0.6, 1, 0.1));
+  const cold = fridge.start();
+  const first = cold.strike(chip, 1, chip.center, 'saw');
+  assert.ok(first.hit.electric);
+  assert.deepEqual(first.released, new Set([control, board, chip]));
+  const lower = cold.strike(grille, 2, grille.center, 'saw');
+  assert.ok(!lower.hit.electric);
+  assert.deepEqual(lower.released, new Set([grille, motor]));
+});
+
+test('sawing remote keys frees the cells and exposes the board; a phone loses glass and liner but retains its frame', () => {
+  const remote = device('prop', 'remote');
+  const shell = remote.add('plastic', 'remoteCase', box(0, 0.8, 0, 0.04, 0.003, 0.16));
+  const hatch = remote.add('plastic', 'batteryCover', box(0, 0.8, 0.04, 0.036, 0.002, 0.074));
+  const pcb = remote.add('plastic', 'circuit', box(0, 0.813, 0, 0.037, 0.0016, 0.152));
+  const pad = remote.add('plastic', 'contactPad', box(0, 0.818, 0, 0.04, 0.002, 0.16));
+  const key = remote.add('plastic', 'key', box(0, 0.821, 0.043, 0.01, 0.003, 0.009));
+  const cut = remote.start().strike(key, 1, key.center, 'saw');
+  assert.deepEqual(cut.released, new Set([shell, hatch, pad, key]));
+  assert.ok(cut.hit.electric && cut.hit.spill.kind === 'cell' && !cut.released.has(pcb));
+  const phone = device('prop', 'phone');
+  phone.add('plastic', 'body', box(0, 0.8, 0, 0.079, 0.011, 0.157));
+  const liner = phone.add('plastic', 'body', box(0, 0.806, 0, 0.074, 0.001, 0.15));
+  const glass = phone.add('screen', 'screen', box(0, 0.807, 0, 0.071, 0.0009, 0.147));
+  const hit = phone.start().strike(glass, 1, glass.center, 'saw');
+  assert.deepEqual(hit.released, new Set([liner, glass]));
+  assert.ok(hit.hit.electric && hit.hit.film && !hit.hit.deviceHeld);
 });

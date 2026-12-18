@@ -22,7 +22,9 @@ export function windowField([left, right, back, front, ceiling]) {
   field.minFilter = field.magFilter = T.LinearFilter;
   const solid = new Uint8Array(count),
     previous = new Uint8Array(count);
-  const light = new Float32Array(2 * Math.max(nx, ny) * nz);
+  const beams = bays.map(() => new Float32Array(count + plane).fill(1, 0, plane));
+  const deck = nx * nz,
+    sky = new Float32Array(count + deck).fill(1, 0, deck);
   const bounds = new T.Box3(),
     inverse = new T.Matrix4(),
     point = new T.Vector3();
@@ -102,22 +104,30 @@ export function windowField([left, right, back, front, ceiling]) {
         }
   }
 
-  // Project each slice back one cell toward the window. Interpolating the four
-  // upstream rays spreads a blocker’s penumbra as the receiver gets farther away.
-  function project(channel) {
+  // Each voxel retains the unrounded light leaving it. A moving piece only
+  // changes the interpolated rays downstream of its old and new footprints.
+  // Use the same float precision and interpolation as a cold projection.
+  function project(channel, x0, y0, y1, z0, z1) {
     const cy = height / cell - 0.5,
       cz = (bays[channel] - back) / cell - 0.5;
-    let src = 0,
-      dst = plane;
-    light.fill(1, 0, plane);
-    for (let x = 0; x < nx; x++) {
-      const k = 1 / (x + 1.5);
-      for (let y = 0; y < ny; y++) {
+    const light = beams[channel];
+    for (let x = x0; x < nx; x++) {
+      const k = 1 / (x + 1.5),
+        src = x * plane;
+      if (x > x0) {
+        // Include both taps of the upstream bilinear filter. Until the last
+        // blocker, the invalid rectangle must also cover the source cells.
+        y0 = Math.max(0, Math.min(y0, Math.ceil((y0 - 1 - cy * k) / (1 - k))));
+        y1 = Math.min(ny - 1, Math.max(y1, Math.floor((y1 + 1 - cy * k) / (1 - k))));
+        z0 = Math.max(0, Math.min(z0, Math.ceil((z0 - 1 - cz * k) / (1 - k))));
+        z1 = Math.min(nz - 1, Math.max(z1, Math.floor((z1 + 1 - cz * k) / (1 - k))));
+      }
+      for (let y = y0; y <= y1; y++) {
         const v = y + (cy - y) * k,
           iy = Math.floor(v),
           fy = v - iy;
-        let j = x * plane + y * nz;
-        for (let z = 0; z < nz; z++, j++) {
+        let j = src + y * nz + z0;
+        for (let z = z0; z <= z1; z++, j++) {
           const u = z + (cz - z) * k,
             iz = Math.floor(u),
             fx = u - iz,
@@ -126,48 +136,63 @@ export function windowField([left, right, back, front, ceiling]) {
           const b = light[i + nz] + fx * (light[i + nz + 1] - light[i + nz]);
           const ray = a + fy * (b - a);
           pixels[4 * j + channel] = Math.round(255 * ray);
-          light[dst + y * nz + z] = ray * (1 - solid[j] / 255);
+          light[plane + j] = ray * (1 - solid[j] / 255);
         }
       }
-      const swap = src;
-      src = dst;
-      dst = swap;
     }
   }
   function update(meshes) {
     if (!changed(meshes) && built) return;
     solid.fill(0);
     for (const blocker of blockers) mark(blocker);
+    let x0 = 0,
+      x1 = nx - 1,
+      y0 = 0,
+      y1 = ny - 1,
+      z0 = 0,
+      z1 = nz - 1;
     if (built) {
-      let i = 0;
-      while (i < count && solid[i] === previous[i]) i++;
-      if (i === count) return;
+      x0 = nx;
+      y0 = ny;
+      z0 = nz;
+      x1 = y1 = z1 = -1;
+      for (let i = 0; i < count; i++)
+        if (solid[i] !== previous[i]) {
+          const x = Math.floor(i / plane),
+            y = Math.floor(i / nz) % ny,
+            z = i % nz;
+          x0 = Math.min(x0, x);
+          x1 = Math.max(x1, x);
+          y0 = Math.min(y0, y);
+          y1 = Math.max(y1, y);
+          z0 = Math.min(z0, z);
+          z1 = Math.max(z1, z);
+        }
+      if (x1 < 0) return;
     }
     built = true;
     previous.set(solid);
-    for (let c = 0; c < bays.length; c++) project(c);
-    // Alpha measures overhead cover. Ambient light gradually returns as the
-    // distance below an overhang increases, even when no window is directly visible.
-    let src = 0,
-      dst = nx * nz;
-    light.fill(1, 0, dst);
-    for (let y = ny - 1; y >= 0; y--) {
-      for (let x = 0; x < nx; x++)
-        for (let z = 0; z < nz; z++) {
+    for (let c = 0; c < bays.length; c++) project(c, x0, y0, y1, z0, z1);
+    // Ceiling light spreads by one neighbouring cell per downward step.
+    for (let y = y1; y >= 0; y--) {
+      const src = (ny - 1 - y) * deck;
+      for (let x = x0; x <= x1; x++)
+        for (let z = z0; z <= z1; z++) {
           const i = x * plane + y * nz + z,
             j = src + x * nz + z;
           const side =
-            light[x ? j - nz : j] +
-            light[x < nx - 1 ? j + nz : j] +
-            light[z ? j - 1 : j] +
-            light[z < nz - 1 ? j + 1 : j];
-          const open = 0.52 * light[j] + 0.12 * side;
+            sky[x ? j - nz : j] +
+            sky[x < nx - 1 ? j + nz : j] +
+            sky[z ? j - 1 : j] +
+            sky[z < nz - 1 ? j + 1 : j];
+          const open = 0.52 * sky[j] + 0.12 * side;
           pixels[4 * i + 3] = Math.round(255 * open);
-          light[dst + x * nz + z] = 0.065 + 0.935 * open * (1 - solid[i] / 255);
+          sky[deck + j] = 0.065 + 0.935 * open * (1 - solid[i] / 255);
         }
-      const swap = src;
-      src = dst;
-      dst = swap;
+      x0 = Math.max(0, x0 - 1);
+      x1 = Math.min(nx - 1, x1 + 1);
+      z0 = Math.max(0, z0 - 1);
+      z1 = Math.min(nz - 1, z1 + 1);
     }
     field.needsUpdate = true;
   }
