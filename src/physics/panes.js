@@ -283,8 +283,22 @@ function openPane(p, hit) {
   const { cells, shower } = paneWeb(p),
     at = hit.localPoint ?? hit.point;
   const first = nearestCell(cells, at),
-    radius = hit.tool === 'mallet' ? 0.26 : 0.14;
+    radius =
+      hit.tool === 'mallet'
+        ? 0.26
+        : hit.tool === 'pry'
+          ? 0.092
+          : hit.tool === 'drill' || hit.tool === 'saw'
+            ? 0
+            : 0.14;
   const removed = new Set([first]);
+  // A chain cuts a run of adjoining real cells, not the entire window. The
+  // surviving rim still supports nearby glass. A bit only punches one cell.
+  if (hit.localKerf) {
+    const sample = new T.Vector3();
+    for (let i = -6; i <= 6; i++)
+      if (i) removed.add(nearestCell(cells, sample.copy(at).addScaledVector(hit.localKerf, i * 0.036)));
+  }
   let stub,
     best = Infinity;
   for (const c of cells) {

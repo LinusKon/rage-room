@@ -118,7 +118,7 @@ function outline(corners, sites, site) {
 
 // Crush only the small contact core. A wider ring remains attached to the
 // polarizer until the next blow opens the diffuser and backing together.
-function cells(width, height, center, glass, rng) {
+function cells(width, height, center, glass, rng, hit, u, v) {
   const sites = [center],
     count = glass ? 48 : 32;
   function clearance(point) {
@@ -139,11 +139,41 @@ function cells(width, height, center, glass, rng) {
         sites.push(p);
     }
   }
-  ring(5, glass ? 0.009 : 0.043);
-  ring(10, glass ? 0.019 : 0.091);
-  const loose = sites.length;
-  if (glass) ring(12, 0.055);
-  ring(10, glass ? 0.156 : 0.171);
+  let loose;
+  if (hit.localKerf) {
+    // Three rows of Voronoi sites. Only the central row leaves the panel;
+    // the two flanking rows bound a narrow, continuous slot at the bezel.
+    const direction = new Vector2(hit.localKerf.dot(u), hit.localKerf.dot(v)).normalize();
+    if (!direction.lengthSq()) direction.y = 1;
+    const side = new Vector2(-direction.y, direction.x);
+    for (const offset of [0, -0.017, 0.017]) {
+      for (let i = -4; i <= 4; i++) {
+        const p = center
+          .clone()
+          .addScaledVector(direction, 0.031 * i)
+          .addScaledVector(side, offset);
+        if (
+          p.x < 0.001 ||
+          p.x > width - 0.001 ||
+          p.y < 0.001 ||
+          p.y > height - 0.001 ||
+          clearance(p) < 0.001 ** 2
+        )
+          continue;
+        sites.push(p);
+      }
+      if (!offset) loose = sites.length;
+    }
+  } else if (hit.tool === 'drill') ring(8, 0.023);
+  else {
+    ring(5, glass ? 0.009 : 0.043);
+    ring(10, glass ? 0.019 : 0.091);
+  }
+  loose ??= hit.tool === 'drill' ? 1 : sites.length;
+  if (!hit.localKerf) {
+    if (glass) ring(12, 0.055);
+    ring(10, glass ? 0.156 : 0.171);
+  }
   // Spread the rest over the intact stock rather than running triangular
   // slivers from the hole to the bezel. A corner uses the same body budget.
   const candidate = new Vector2();
@@ -187,7 +217,7 @@ export function cutLaminate(p, frame, hit) {
   const front = origin.clone().addScaledVector(n, max),
     chunks = [];
   const corners = [new Vector2(), new Vector2(width, 0), new Vector2(width, height), new Vector2(0, height)];
-  const { sites, loose } = cells(width, height, center, glass, rng);
+  const { sites, loose } = cells(width, height, center, glass, rng, hit, u, v);
   for (let i = 0; i < sites.length; i++) {
     const ring = outline(corners, sites, sites[i]);
     const chunk = sector(frame, front, max - min, ring, p.index, print);

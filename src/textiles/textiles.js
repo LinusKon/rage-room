@@ -39,13 +39,39 @@ export function weaveOf({ profile, kind, role }) {
   if (profile === 'cloth' && role !== 'hamper' && role !== 'shopper' && role !== 'webbing') return 'sheet';
 }
 
+// Work in metres on the original weave. Keep the centreline fixed
+// as a cut grows: rebuilding the pile must never sew a hole back up.
+const cuts = {
+  saw: { reach: 0.045, kick: 0.42 },
+  drill: { reach: 0.031, kick: 0.16 },
+  pry: { reach: 0.085, kick: 1.32 },
+};
+function opening(tool, stage, narrow) {
+  const cut = cuts[tool];
+  if (!cut) return;
+  const drill = tool === 'drill',
+    saw = tool === 'saw',
+    pry = tool === 'pry';
+  const width = drill ? 0.017 + 0.003 * stage : saw ? 0.016 + 0.002 * stage : 0.023 + 0.005 * stage;
+  const length = drill ? width : (saw ? 0.12 + 0.024 * stage : 0.058 + 0.014 * stage) * (narrow ? 0.72 : 1);
+  const axis = (y) => (pry ? 0.48 * Math.abs(y) : saw ? 0.002 * Math.sin(310 * y) : 0);
+  function distanceSq(x, y) {
+    if (Math.abs(y) > 2 * length) return Infinity;
+    return ((x - axis(y)) / width) ** 2 + (y / length) ** 2;
+  }
+  return { tool, width, length, axis, distanceSq, kick: cut.kick, short: drill };
+}
+
 export function seamAt(hit, hits) {
   const local = hit.study && hit.weave === 'sheet' && hit.role !== 'curtain' && hit.role !== 'bedding';
-  let closest = (local ? 0.05 : hit.study ? 0.1 : 0.14) ** 2,
+  const cut = cuts[hit.tool],
+    normal = (cut && hit.paintNormal) || hit.localNormal;
+  let closest = Math.min(local ? 0.05 : hit.study ? 0.1 : 0.14, cut?.reach ?? Infinity) ** 2,
     anchor,
     load = 0;
   for (const h of hits) {
-    if (h.piece !== hit.piece || !h.seam || h.seam.normal.dot(hit.localNormal) < 0.48) continue;
+    // A bore beside a saw slit starts its own hole, not a replacement slit.
+    if (h.piece !== hit.piece || !h.seam || cuts[h.tool] !== cut || h.seam.normal.dot(normal) < 0.48) continue;
     if (
       local &&
       Math.abs(h.seam.normal.dot(hit.localPoint) - h.seam.normal.dot(h.seam.origin)) >
@@ -64,7 +90,7 @@ export function seamAt(hit, hits) {
   return (
     anchor ?? {
       origin: hit.localPoint,
-      normal: hit.weave === 'pile' ? new T.Vector3(0, 1, 0) : hit.localNormal,
+      normal: hit.weave === 'pile' ? new T.Vector3(0, 1, 0) : normal,
       index: hits.length,
     }
   );
@@ -78,7 +104,7 @@ function slit(p, patch, indices) {
   const g = p.mesh.geometry,
     { fibreRest: rest, uv } = g.attributes,
     index = g.index;
-  const { origin, normal, tangent, along, radius, depth } = patch;
+  const { origin, normal, tangent, along, radius, depth, cut } = patch;
   const center = new T.Vector3(),
     corner = new T.Vector3();
   // Match front and reverse in material space through the depth of the
@@ -118,6 +144,16 @@ function slit(p, patch, indices) {
       length = p.size.y;
     }
   }
+  function inside(x, y) {
+    if (cut) return cut.distanceSq(x, y) < 1;
+    x /= radius;
+    y /= radius;
+    const bend = mapped ? 0.012 * Math.sin(y * 89) : 0.26 * y + 0.029 * Math.sin(y * 17);
+    return (x + bend) ** 2 * 15 + y * y < 0.55;
+  }
+  // A coarse fold can cover an entire drill bit between three vertices.
+  // Always remove the actual contact face, even if its centroid lies outside.
+  const face = cut && new T.Triangle();
   let write = 0;
   const count = Math.min(index.count, g.drawRange.count);
   for (let i = 0; i < count; i += 3) {
@@ -130,11 +166,11 @@ function slit(p, patch, indices) {
         .add(pattern(c, corner))
         .multiplyScalar(1 / 3)
         .sub(at);
-      const x = (center.x * width) / radius,
-        y = (center.y * length) / radius;
+      const x = center.x * width,
+        y = center.y * length;
       const cross = p.role === 'duvet' ? y : x,
         run = p.role === 'duvet' ? x : y;
-      if (center.z === 0 && (cross + 0.012 * Math.sin(run * 89)) ** 2 * 15 + run * run < 0.55) continue;
+      if (center.z === 0 && inside(cross, run)) continue;
     } else {
       center
         .fromBufferAttribute(rest, a)
@@ -142,12 +178,14 @@ function slit(p, patch, indices) {
         .add(corner.fromBufferAttribute(rest, c))
         .multiplyScalar(1 / 3)
         .sub(origin);
-      if (Math.abs(center.dot(normal)) < depth) {
-        const x = center.dot(tangent) / radius,
-          y = center.dot(along) / radius;
-        if ((x + 0.26 * y + 0.029 * Math.sin(y * 17)) ** 2 * 15 + y * y < 0.55) continue;
-      }
+      if (Math.abs(center.dot(normal)) < depth && inside(center.dot(tangent), center.dot(along))) continue;
     }
+    if (
+      face &&
+      corner.fromBufferAttribute(rest, a).distanceToSquared(origin) < 0.15 ** 2 &&
+      face.setFromAttributeAndIndices(rest, a, b, c).closestPointToPoint(origin, corner).distanceToSquared(origin) < 1e-10
+    )
+      continue;
     index.array[write++] = a;
     index.array[write++] = b;
     index.array[write++] = c;
@@ -159,7 +197,7 @@ function slit(p, patch, indices) {
 // Short strips sewn to actual vertices at the torn lip. The root follows the
 // same spring as the cushion. Free tips sag and flutter longer than the fabric.
 function threads(p, patch, indices) {
-  const { tangent, along, normal, origin, stage, radius } = patch;
+  const { tangent, along, normal, origin, stage, radius, cut } = patch;
   const g = p.mesh.geometry,
     { fibreRest: rest } = g.attributes;
   const roots = [],
@@ -186,37 +224,41 @@ function threads(p, patch, indices) {
     for (let i = 0; i < g.drawRange.count; i++) attached[g.index.getX(i)] = 1;
   }
   for (let i = 0; i < count; i++) {
-    const y = 1.28 * ((i + 0.12 + 0.76 * rng()) / count - 0.5),
-      release = (terry ? 0.13 : 0.077) + ((terry ? 0.27 : 0.19) * i) / count;
-    const first = roots.length;
+    const y = (cut ? 1.86 : 1.28) * ((i + 0.12 + 0.76 * rng()) / count - 0.5);
+    const release =
+      cut?.tool === 'saw' ? (0.045 * i) / count : (terry ? 0.13 : 0.077) + ((terry ? 0.27 : 0.19) * i) / count;
+    const first = roots.length,
+      run = y * radius;
+    const ripple = cut ? 0 : 0.029 * Math.sin(17 * y) * radius;
+    const axis = cut ? cut.axis(run) : -0.26 * run - ripple;
+    const bank = cut
+      ? cut.width * Math.sqrt(1 - y * y)
+      : radius *
+        (attached
+          ? Math.sqrt(Math.max(0, (0.55 - y * y) / 15))
+          : (0.03 + 0.053 * stage) * Math.sqrt(1 - y * y));
     for (const side of [-1, 1]) {
-      const ripple = 0.029 * Math.sin(17 * y);
-      const x =
-        side *
-          (attached
-            ? Math.sqrt(Math.max(0, (0.55 - y * y) / 15))
-            : (0.03 + 0.053 * stage) * Math.sqrt(1 - y * y)) -
-        0.26 * y -
-        ripple;
       point
         .copy(origin)
-        .addScaledVector(tangent, x * radius)
-        .addScaledVector(along, y * radius);
+        .addScaledVector(tangent, axis + side * bank)
+        .addScaledVector(along, run);
       let nearest,
         dist = depth * depth;
       for (const j of indices) {
         if (attached && !attached[j]) continue;
         const d = v.fromBufferAttribute(rest, j).distanceToSquared(point);
         if (d >= dist || Math.abs(v.sub(origin).dot(normal)) > Math.min(depth, patch.depth)) continue;
-        if (side * (v.dot(tangent) + 0.26 * v.dot(along) + radius * ripple) <= 0) continue;
+        if (side * (v.dot(tangent) - (cut ? axis : -0.26 * v.dot(along) - ripple)) <= 0) continue;
         dist = d;
         nearest = j;
       }
       if (nearest === undefined) continue;
-      const strip = stage >= 3 && i % 6 === 1,
+      const strip = cut ? cut.tool === 'pry' && side > 0 : stage >= 3 && i % 6 === 1,
         offset = roots.length * 8;
       const width = strip ? 0.004 + rng() * 0.005 : 0.0005 + rng() * 0.0007;
-      const length = (strip ? 0.027 : 0.008) + (0.008 + 0.007 * stage) * rng();
+      const length =
+        ((strip ? 0.027 : 0.008) + (0.008 + 0.007 * stage) * rng()) *
+        (cut?.tool === 'pry' ? 1.65 : cut?.short ? 0.45 : 1);
       const color = skin.color.clone().multiplyScalar(0.64 + 0.55 * rng());
       const u = tex?.getX(nearest) ?? 0,
         v0 = tex?.getY(nearest) ?? 0;
@@ -233,7 +275,7 @@ function threads(p, patch, indices) {
       for (let k = 0; k < 8; k++) colors.push(color.r, color.g, color.b);
       for (let a = offset; a < offset + 6; a += 2) tris.push(a, a + 1, a + 2, a + 2, a + 1, a + 3);
     }
-    if (roots.length === first + 2) {
+    if (roots.length === first + 2 && !cut?.short) {
       roots[first].other = roots[first + 1].nearest;
       roots[first + 1].other = roots[first].nearest;
     }
@@ -243,7 +285,7 @@ function threads(p, patch, indices) {
     fill = [];
   // Span consecutive stitches with one irregular ribbon of batting. The
   // edges retreat into the seam; loose fibres break the outline at its crest.
-  if (!sheet && stage >= (native ? 2 : 3)) {
+  if (!sheet && !cut && stage >= (native ? 2 : 3)) {
     const down = p.weave === 'down',
       rows = Math.ceil(radius * 190),
       cols = 12;
@@ -326,7 +368,7 @@ function threads(p, patch, indices) {
   // A raised cord follows one bank. The pale lining initially spans the
   // exposed pit, then peels back towards that cord as the stitches snap.
   const welts = [];
-  if (foam && native) {
+  if (foam && native && !cut) {
     let previous;
     for (let i = 0; i < roots.length; i++) {
       const root = roots[i];
@@ -493,9 +535,9 @@ function panel(p, drapes) {
   if (!g.boundingSphere) g.computeBoundingSphere();
   g.boundingSphere.radius += limit;
   function apply(patch, time, primary) {
-    const { origin, normal, along, tangent, stage, radius } = patch;
-    const spread = (foam ? 0.32 : p.drape && p.study && sheet ? 0.32 : 0.53) * width;
-    const amplitude = (foam ? 0.061 : sheet ? 0.112 : 0.087) * kick;
+    const { origin, normal, along, tangent, stage, radius, cut } = patch;
+    const spread = (cut ? radius + 0.09 : foam ? 0.32 : p.drape && p.study && sheet ? 0.32 : 0.53) * width;
+    const amplitude = (foam ? 0.061 : sheet ? 0.112 : 0.087) * kick * (cut?.kick ?? 1);
     const indices = [],
       delays = [],
       weights = [],
@@ -512,10 +554,11 @@ function panel(p, drapes) {
       const falloff = (1 - d / (spread * spread)) ** 2;
       const fold = Math.sin(47 * x + 4 * Math.sin(13 * y) + 9 * z) * Math.sin(27 * y + 13 * x);
       const pressure = Math.exp(-d / (foam ? 0.013 : 0.028));
+      const across = cut ? x - cut.axis(y) : x + 0.26 * y;
       const lip = primary
         ? Math.exp(
             -(
-              (Math.abs(x + 0.26 * y) - 0.23 * radius) ** 2 / 0.00075 +
+              (Math.abs(across) - (cut?.width ?? 0.23 * radius)) ** 2 / 0.00075 +
               (y * y) / (radius * radius) +
               (z * z) / 0.006
             ),
@@ -525,7 +568,7 @@ function panel(p, drapes) {
       // Otherwise the lips eventually cross over the opening and seal it again.
       const open = patch.open && primary;
       const pit =
-        foam && primary && p.study && stage >= 2
+        !open && foam && primary && p.study && stage >= 2
           ? Math.exp(-((x * x) / 0.0013 + (y * y) / 0.006 + (z * z) / 0.0016)) * 0.021
           : 0;
       const sink = open ? 0.004 : foam ? (p.study ? 0.008 : 0.014) * stage + pit : 0.016 + stage * 0.005;
@@ -533,13 +576,15 @@ function panel(p, drapes) {
         .fromArray(settled, i * 3)
         .sub(base)
         .multiplyScalar(1 - falloff);
+      const snag = cut?.tool === 'pry' && across > 0,
+        stress = cut?.kick ?? 1;
       shift.addScaledVector(
         normal,
-        -sink * pressure + 0.003 * stage * lip + falloff * fold * (foam ? 0.002 : 0.012),
+        snag ? 0.045 * lip : stress * (-sink * pressure + 0.003 * stage * lip + falloff * fold * (foam ? 0.002 : 0.012)),
       );
-      const pull = open ? 0.013 * Math.tanh((x + 0.26 * y) * 67) : -0.085 * x;
-      shift.addScaledVector(tangent, falloff * ((foam ? 0.003 : 0.006) * fold + pull));
-      shift.y -= falloff * (1 - Math.abs(normal.y)) * (sheet ? 0.018 : 0.004);
+      const pull = open ? 0.013 * Math.tanh(across * 67) : -0.085 * x;
+      shift.addScaledVector(tangent, stress * falloff * ((foam ? 0.003 : 0.006) * fold + pull));
+      shift.y -= stress * falloff * (1 - Math.abs(normal.y)) * (sheet ? 0.018 : 0.004);
       shift.clampLength(0, foam ? 0.066 : 0.074).add(base);
       shift.y = Math.max(floorAt(base.y), shift.y);
       shift.toArray(settled, i * 3);
@@ -557,7 +602,7 @@ function panel(p, drapes) {
         }
         slit(p, patch, indices);
       }
-      if (stage >= 2) {
+      if (stage >= 2 || cut) {
         trim.get(patch.index)?.dispose();
         const tuft = threads(p, patch, indices);
         tuft.time = time;
@@ -725,8 +770,12 @@ export function createTextiles(parts) {
       if (p.weave === 'sheet' || p.weave === 'pile') h.scatter = stage > 1 ? Math.min(12, stage * 3) : 0;
       else if (stage > 1) h.scatter = Math.min(14, stage * 3);
     }
+    const narrow =
+      p.study &&
+      (p.role === 'bathTowel' || p.role === 'sock' || p.role === 'faceCloth' || p.role === 'foldedTowel');
+    const cut = opening(h.tool, stage, narrow);
     if (p.weave === 'pile') {
-      redraw(p).apply({ origin, index, stage }, time);
+      redraw(p).apply({ origin, index, stage, cut }, time);
       return;
     }
     const tangent = new T.Vector3()
@@ -735,9 +784,6 @@ export function createTextiles(parts) {
     const open = p.study ? p.drape && stage >= 2 : p.weave === 'sheet' && stage >= 4;
     const depth =
       p.role === 'duvet' ? 0.25 : p.role === 'foldedTowel' ? 0.009 : p.drape && p.study ? 0.019 : 0.065;
-    const narrow =
-      p.study &&
-      (p.role === 'bathTowel' || p.role === 'sock' || p.role === 'faceCloth' || p.role === 'foldedTowel');
     const patch = {
       origin,
       normal,
@@ -745,9 +791,10 @@ export function createTextiles(parts) {
       tangent,
       along: new T.Vector3().crossVectors(normal, tangent),
       stage,
-      radius: seamRadius(stage) * (narrow ? 0.57 : 1),
+      cut,
+      radius: cut?.length ?? seamRadius(stage) * (narrow ? 0.57 : 1),
       depth,
-      open,
+      open: !!cut || open,
     };
     // Record which layers touched at impact. On undo they may since have
     // moved with a chair, or an entire garment may have lost its support.
@@ -771,7 +818,7 @@ export function createTextiles(parts) {
       if (!h.layers.includes(q.index)) continue;
       redraw(q).apply(patch, time, q === p);
     }
-    if (time !== undefined) drapes.impact(p, stage === h.stage ? h : { ...h, stage });
+    if (time !== undefined) drapes.impact(p, stage === h.stage ? h : { ...h, stage }, cut?.kick);
     if (p.role === 'garment' && !p.drape && (h.tool === 'mallet' || stage >= 2)) shake(p.parent, time);
   }
   function tick(now) {

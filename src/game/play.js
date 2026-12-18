@@ -10,7 +10,7 @@ import { chairContact } from '../physics/furnishings.js';
 import { createSwing } from '../render/swing.js';
 import { createToolWheel } from './tool-wheel.js';
 import { spraySample, deposit } from '../materials/spray.js';
-import { motorThreshold } from '../physics/tool-contact.js';
+import { advanceContact } from '../physics/tool-contact.js';
 import { buildRoom } from './room.js';
 import { contactLighting } from '../render/contact.js';
 import { apartmentSight } from '../render/sight.js';
@@ -223,7 +223,7 @@ export async function play(data, { qa, audio, pause }) {
     if (!hit || hit.far) return;
     const target = room.parts[hit.piece];
     hit.tool = tool;
-    hit.pressure = held?.pressure ?? 1;
+    hit.pressure ??= 1;
     if (held) {
       hit.inward = hit.point.clone().sub(camera.position).normalize();
       if (hit.localNormal && !hit.weave && hit.shard !== -1) {
@@ -236,7 +236,7 @@ export async function play(data, { qa, audio, pause }) {
           const dir = new T.Vector3().setFromMatrixColumn(camera.matrixWorld, 1).projectOnPlane(normal);
           if (dir.lengthSq() < 0.001) dir.setFromMatrixColumn(camera.matrixWorld, 0).projectOnPlane(normal);
           hit.kerf = dir.normalize();
-          const local = dir.clone().transformDirection(mesh.matrixWorld.clone().invert());
+          const local = (hit.localKerf = dir.clone().transformDirection(mesh.matrixWorld.clone().invert()));
           const t = new T.Vector3()
             .crossVectors(n, Math.abs(n.y) > 0.91 ? new T.Vector3(1, 0, 0) : new T.Vector3(0, 1, 0))
             .normalize();
@@ -250,14 +250,12 @@ export async function play(data, { qa, audio, pause }) {
         };
       }
     }
-    // Each pass spends only one joint stage, at breakthrough. Before that
-    // the bit leaves a surface mark, not a hammer blow or an electrical fault.
-    const scoring = held && hit.pressure < held.threshold;
-    if (scoring && !hit.cut) return;
+    // A running motor may score the finish before the joint gives way.
+    // Weave and mortar have no rigid finish: only the completed cut counts.
+    if (hit.scoring && !hit.cut) return;
     checkpoint();
-    if (scoring) {
+    if (hit.scoring) {
       hit.stage = 1;
-      hit.scoring = true;
       hit.seed = seed(hit.x, hit.y, hits.length);
       hit.electric = false;
       hit.variant = 0;
@@ -295,7 +293,7 @@ export async function play(data, { qa, audio, pause }) {
     hit.stage = (stages.get(hit.key) || 0) + 1;
     if (!hit.rehit) stages.set(hit.key, hit.stage);
     hit.electric = false;
-    if (!hit.study || (!held && tool !== 'pry')) room.devices?.contact(hit);
+    room.devices?.contact(hit);
     const dx = camera.position.x - hit.point.x,
       dz = camera.position.z - hit.point.z;
     const distance = Math.hypot(dx, dz);
@@ -359,47 +357,29 @@ export async function play(data, { qa, audio, pause }) {
       audio.motor(tool, false);
       return;
     }
-    if (tool === 'spray') {
+    if (painting) {
       const prev = held.sample;
       const range = camera.position.distanceTo(hit.point);
       swing.contactLoad(range);
       const sample = spraySample(hit, range, prev, exposure);
       held.sample = sample;
       if (!sample) return;
-      if (!held.stroke) {
-        checkpoint();
-        held.stroke = { ...hit, tool, paint: [], effect: 'Fresh paint', broken: 0 };
-        hits.push(held.stroke);
-        update();
-      }
+      held.stroke ??= { ...hit, tool, paint: [], effect: 'Fresh paint', broken: 0 };
       const path = held.stroke.paint,
         first = path.length;
       deposit(sample, prev, held, exposure);
+      if (!first && path.length) {
+        checkpoint();
+        hits.push(held.stroke);
+        update();
+      }
       for (let i = first; i < path.length; i++) marks.spray.raster(path[i], walls);
       return;
     }
-    const threshold = motorThreshold(tool, room.parts[hit.piece].kind);
-    audio.motor(tool, threshold !== Infinity);
-    if (threshold === Infinity) {
-      held.last = null;
-      swing.contactLoad(0);
-      return;
-    }
-    const last = held.last;
-    const same =
-      last &&
-      hit.piece === last.piece &&
-      hit.shard === last.shard &&
-      hit.point.distanceToSquared(last.point) < (tool === 'saw' ? 0.12 : 0.024) ** 2;
-    if (!same) {
-      held.last = hit;
-      held.threshold = threshold;
-      held.pressure = 0;
-    }
-    if (held.pressure >= threshold) return;
-    held.pressure++;
+    audio.motor(tool, true);
+    advanceContact(held, hit, tool);
     strike(hit);
-    swing.contactLoad(0.4 + (0.6 * held.pressure) / threshold, !!hit.broken);
+    swing.contactLoad(0.4 + (0.6 * hit.pressure) / held.threshold, !!hit.broken);
   }
   function begin(aim, at = performance.now()) {
     if (drapes?.held || held || wheel?.open) return;

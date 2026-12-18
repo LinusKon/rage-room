@@ -96,7 +96,11 @@ function laminate(item, p, hit) {
   panel.contact(hit, true);
   hit.film.physical = true;
   if (p === source && !leaf) {
-    if (!heavy(hit) && !item.pressure.some((point) => point.distanceToSquared(hit.localPoint) < 0.072 ** 2)) {
+    if (
+      !heavy(hit) &&
+      !hit.cut &&
+      !item.pressure.some((point) => point.distanceToSquared(hit.localPoint) < 0.072 ** 2)
+    ) {
       hit.displayPressure = true;
       return hold(hit, 'Display cracked · pixels bleeding', 0);
     }

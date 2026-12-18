@@ -181,9 +181,10 @@ export function createRug(p) {
         stock = fine.index.clone();
       }
     }
-    patches.set(index, { origin, stage, time });
+    patch.time = time;
+    patches.set(index, patch);
     dirty = true;
-    if (time !== undefined) waves.push({ origin, time, stage, index });
+    if (time !== undefined) waves.push({ origin, time, stage, index, strength: patch.cut?.kick ?? 1 });
   }
   function shape() {
     const g = p.mesh.geometry,
@@ -192,20 +193,20 @@ export function createRug(p) {
       tufts = [];
     settled = new Float32Array(rest.count);
     for (const [index, patch] of patches) {
-      const { origin, stage } = patch,
-        open = stage >= 2,
+      const { origin, stage, cut: tear } = patch,
+        open = !!tear || stage >= 2,
         samples = [],
         hem = [];
       const { min, max } = source.boundingBox;
-      const length = 0.08 + 0.035 * (stage - 1),
-        width = 0.032 + 0.022 * (stage - 1);
+      const length = tear?.length ?? 0.08 + 0.035 * (stage - 1),
+        width = tear?.width ?? 0.032 + 0.022 * (stage - 1);
       for (let i = 0; i < rest.count; i++) {
         const x = rest.getX(i) - origin.x,
           z = rest.getZ(i) - origin.z;
-        if (Math.abs(x) > length * 2 || Math.abs(z) > width * 2 + 0.01) continue;
-        const slit = z - 0.0072 * Math.sin(48 * x) - 0.0029 * Math.sin(170 * x + 30 * z);
-        const r = Math.sqrt((x / length) ** 2 + (slit / width) ** 2);
-        const edge = r + 0.068 * Math.sin(228 * x + 370 * z);
+        if (Math.abs(x) > length * 2 || Math.abs(z) > width * 2 + (tear?.tool === 'pry' ? 0.07 : 0.01)) continue;
+        const slit = tear ? z - tear.axis(x) : z - 0.0072 * Math.sin(48 * x) - 0.0029 * Math.sin(170 * x + 30 * z);
+        const r = Math.sqrt(tear ? tear.distanceSq(z, x) : (x / length) ** 2 + (slit / width) ** 2);
+        const edge = tear ? r : r + 0.068 * Math.sin(228 * x + 370 * z);
         if (open && edge < 0.93) {
           cut[i] = 1;
           continue;
@@ -213,11 +214,12 @@ export function createRug(p) {
         const ridge = Math.exp(-(((r - 1.04) / (open ? 0.39 : 0.5)) ** 2));
         const rib = Math.sin(124 * x + 49 * z) + 0.52 * Math.sin(63 * x - 117 * z);
         // Cotton gathers in a longer, softer fold than the bound kilim.
-        const crease = terry
+        const crease = terry && !tear
           ? 0.028 * Math.exp(-((slit + 0.036 + 0.012 * Math.sin(24 * x)) ** 2 / 0.00055 + 22 * x * x))
           : 0;
-        const lift =
-          terry && !open
+        const lift = tear
+          ? ridge * (tear.tool === 'pry' && slit > 0 ? 0.068 : (0.031 + 0.006 * rib) * tear.kick)
+          : terry && !open
             ? crease + ridge * (0.009 + 0.002 * rib)
             : ridge * ((open ? 0.036 : 0.024) + 0.0072 * rib) + crease;
         settled[i] = Math.max(settled[i], terry && p.study ? Math.min(0.034, lift) : lift);
@@ -261,7 +263,7 @@ export function createRug(p) {
       { position, fibreRest: rest } = g.attributes;
     for (let i = 0; i < rest.count; i++) position.setY(i, rest.getY(i) + (settled?.[i] ?? 0));
     for (let w = waves.length - 1; w >= 0; w--) {
-      const { time, origin, stage } = waves[w],
+      const { time, origin, stage, strength } = waves[w],
         age = now - time;
       if (age >= tail) {
         waves.splice(w, 1);
@@ -274,6 +276,7 @@ export function createRug(p) {
         if (t < 0) continue;
         const wave =
           (0.021 + 0.003 * stage) *
+          strength *
           kick *
           lift *
           (1 - d2 / (0.31 * spread) ** 2) ** 2 *

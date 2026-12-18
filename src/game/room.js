@@ -1361,11 +1361,14 @@ export function buildRoom({
       (hit.role === 'window' || hit.role === 'showerScreen')
     )
       marks.add(hit);
-    if (detailed || hit.pane) return;
+    if (detailed || hit.pane) {
+      if (hit.cut) marks.add(hit);
+      return;
+    }
     if (hit.shard === -1) {
       const bed = parts[hit.piece].backing;
       chippedBeds.add(bed);
-      chipMortar(bed, hit.localPoint);
+      chipMortar(bed, hit.localPoint, hit.tool);
       return;
     }
     if (hit.plaster) {
@@ -1373,7 +1376,10 @@ export function buildRoom({
       if (hit.plaster.open) reveal(hit.point);
       return;
     }
-    if (!hit.scoring && devices?.mark(hit, now)) return;
+    if (!hit.scoring && devices?.mark(hit, now)) {
+      if (hit.cut) marks.add(hit);
+      return;
+    }
     if ((hit.role === 'back' || hit.role === 'seat') && hit.profile === 'chair')
       textiles?.shake(hit.id, now, hit);
     if (hit.cut) {

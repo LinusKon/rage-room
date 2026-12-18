@@ -2,24 +2,13 @@
 // Count these as a single request to pause, not an immediate resume.
 const ECHO = 450;
 const fine = matchMedia('(pointer: fine)');
-let refused = false;
+const root = document.documentElement;
+const request = root.requestFullscreen ?? root.webkitRequestFullscreen;
+const exit = document.exitFullscreen ?? document.webkitExitFullscreen;
+const supported = (document.fullscreenEnabled ?? document.webkitFullscreenEnabled) && request && exit;
+if (supported) for (const el of document.querySelectorAll('[data-fullscreen]')) el.hidden = false;
 
 const fullscreenElement = () => document.fullscreenElement ?? document.webkitFullscreenElement ?? null;
-
-// Call on a user gesture. Without fullscreen support the game still fills the viewport.
-export function enterFullscreen() {
-  const root = document.documentElement;
-  if (refused || fullscreenElement()) return;
-  try {
-    if (root.requestFullscreen)
-      root.requestFullscreen({ navigationUI: 'hide' }).catch(() => {
-        refused = true;
-      });
-    else root.webkitRequestFullscreen?.();
-  } catch {
-    refused = true;
-  }
-}
 
 export function lockPointer(canvas) {
   if (!fine.matches || !canvas.requestPointerLock || document.pointerLockElement === canvas) return;
@@ -35,7 +24,8 @@ export function createPause(game) {
   const dialog = q('#pause-menu'),
     canvas = q('canvas'),
     title = q('#pause-title'),
-    message = q('#pause-msg');
+    message = q('#pause-msg'),
+    fullscreen = q('#pause-fullscreen');
   const listeners = new Set();
   let loaded = false,
     failed = false,
@@ -47,6 +37,27 @@ export function createPause(game) {
   let shown = current();
   game.dataset.state = shown;
 
+  function labelFullscreen() {
+    fullscreen.textContent = full ? 'Exit fullscreen' : 'Enter fullscreen';
+  }
+  async function toggleFullscreen() {
+    try {
+      // Two F presses can finish before the browser delivers either change event.
+      if (fullscreenElement()) {
+        full = true;
+        await exit.call(document);
+      } else await request.call(root);
+      syncFullscreen();
+    } catch {
+      if (paused && !failed) {
+        message.textContent = 'Fullscreen is unavailable in this window.';
+        message.hidden = false;
+      }
+    }
+  }
+  labelFullscreen();
+  if (supported) fullscreen.onclick = toggleFullscreen;
+
   function emit() {
     const next = current();
     if (next === shown) return;
@@ -56,7 +67,7 @@ export function createPause(game) {
   function open() {
     if (document.pointerLockElement) document.exitPointerLock();
     if (!dialog.open) dialog.showModal();
-    q(failed ? '#menu' : '#resume').focus({ preventScroll: true });
+    q(failed ? '#menu' : '#resume').focus();
   }
   function pause() {
     if (paused || failed) return;
@@ -65,15 +76,13 @@ export function createPause(game) {
     open();
     emit();
   }
-  // A click or key press can restore fullscreen and pointer lock without a second gesture.
+  // Only a direct gesture can restore pointer lock.
   function resume(gesture) {
     if (!paused || failed) return;
     paused = false;
+    message.hidden = true;
     dialog.close();
-    if (gesture) {
-      enterFullscreen();
-      lockPointer(canvas);
-    }
+    if (gesture) lockPointer(canvas);
     canvas.focus({ preventScroll: true });
     emit();
   }
@@ -82,6 +91,25 @@ export function createPause(game) {
   addEventListener(
     'keydown',
     (e) => {
+      if (e.code === 'KeyF') {
+        if (
+          !supported ||
+          !loaded ||
+          paused ||
+          e.repeat ||
+          e.ctrlKey ||
+          e.metaKey ||
+          e.altKey ||
+          e.shiftKey ||
+          e.defaultPrevented ||
+          e.isComposing ||
+          game.querySelector('.choosing-tool')
+        )
+          return;
+        e.preventDefault();
+        toggleFullscreen();
+        return;
+      }
       if (e.key !== 'Escape' || game.querySelector('.choosing-tool')) return;
       // Do not dismiss a new menu on a repeated Escape.
       if (paused) {
@@ -109,16 +137,20 @@ export function createPause(game) {
     if (now && paused) document.exitPointerLock();
     locked = now;
   });
+  function syncFullscreen() {
+    const now = Boolean(fullscreenElement());
+    if (full === now) return;
+    // The Esc that only left fullscreen during the pause must not also resume the game.
+    if (!now) {
+      if (paused) since = performance.now();
+      else pause();
+    }
+    full = now;
+    labelFullscreen();
+    if (!failed) message.hidden = true;
+  }
   for (const type of ['fullscreenchange', 'webkitfullscreenchange'])
-    document.addEventListener(type, () => {
-      const now = Boolean(fullscreenElement());
-      // The Esc that only left fullscreen during the pause must not also resume the game.
-      if (full && !now) {
-        if (paused) since = performance.now();
-        else pause();
-      }
-      full = now;
-    });
+    document.addEventListener(type, syncFullscreen);
   addEventListener('blur', () => {
     if (loaded) pause();
   });

@@ -683,20 +683,30 @@ vec3 sideScars(vec3 c,int slot,float code,inout float relief,inout float wear,in
       }
       continue;
     }
-    if(axis==5.||axis==6.){
+    if(axis==5.||axis==6.||axis>=10.){
       float depth=abs(dot(delta,n));
       if(depth>.006)continue;
       vec2 dir=vec2(cos(k),sin(k));
-      float r=axis==5.?length(q):length(vec2(dot(q,dir),dot(q,vec2(-dir.y,dir.x))*mark.w/.009));
-      float aa=clamp(pixel/(axis==5.?mark.w:.009),.015,.39);
-      float fray=pulp(q*43.);
-      float d=r+.23*(fray-.5);
+      vec2 cut=vec2(dot(q,dir),dot(q,vec2(-dir.y,dir.x)));
+      float grain=pulp(q*43.);
+      float aa=clamp(pixel/mark.w,.003,.32);
+      if(axis==12.){
+        float d=length(q*vec2(1.,1.18))+.12*(grain-.5);
+        float crush=1.-smoothstep(.31-aa,.84+aa,d);
+        float ridge=1.-smoothstep(.02,.15+aa,abs(d-.73));
+        c*=1.-.27*crush+.12*ridge;relief+=.16*ridge-.78*crush;wear=max(wear,crush);continue;
+      }
+      float width=axis==6.?.009:axis==11.?.006:.004;
+      float across=axis==10.?abs(cut.y)-.135:cut.y;
+      float r=axis==5.?length(q):length(vec2(cut.x,across*mark.w/width));
+      if(axis!=5.)aa=clamp(pixel/width,.015,.43);
+      float d=r+.23*(grain-.5);
       float lip=1.-smoothstep(.74-aa,1.+aa,d);
       float hole=1.-smoothstep(.48-aa,.61+aa,d);
-      vec3 edge=surface==MAT_WOOD?vec3(.87,.56,.25):vec3(.65,.61,.53);
-      c=mix(c,edge*(.5+.57*fray),lip);
+      vec3 edge=surface==MAT_WOOD?vec3(.87,.56,.25):surface==MAT_METAL?vec3(.56,.61,.65):vec3(.65,.61,.53);
+      c=mix(c,edge*(.5+.57*grain),lip);
       c=mix(c,vec3(.019,.010,.006),hole*.97);
-      relief+=lip*.3-hole*1.8;wear=max(wear,lip);continue;
+      paintCover*=1.-hole;relief+=lip*.3-hole*1.8;wear=max(wear,lip);continue;
     }
     #endif
     #ifdef SOFT_WEAVE
@@ -766,9 +776,11 @@ vec3 sideScars(vec3 c,int slot,float code,inout float relief,inout float wear,in
       c=mix(c,vec3(.77,.735,.67),dust*.2);
       #ifdef LIME_COAT
         float lift=0.;
-        if(r<.68&&depth<.008){
+        // The flaking edge follows the displaced skin, not a circular decal
+        // that would fill the shoulders of a narrow blade or forked tool.
+        if(depth>.00004&&depth<.008){
           vec2 plate=paintPlate(uv*58.+vec2(.23*chip,.16*aggregate));
-          float lip=(r-.44)*mark.w+.009*chip+.003*aggregate+.014*(plate.y-.5);
+          float lip=(.00135-depth)*7.+.007*chip+.0025*aggregate+.007*(plate.y-.5);
           float raised=(1.-smoothstep(-.003,.015,lip))*(1.-smoothstep(.004,.008,depth));
           float seam=1.-smoothstep(.014,.052+pixel*56.,plate.x);
           float flake=1.-smoothstep(-.0015,.0015+pixel,lip+.002*seam);

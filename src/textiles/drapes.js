@@ -524,14 +524,14 @@ export function createDrapes(parts, redraw) {
     if (held?.sheet) held.sheet.strain = 0;
     held = null;
   }
-  function impact(p, hit) {
+  function impact(p, hit, strength = 1) {
     const sheet = sheets.get(p);
     if (!sheet) return;
     wake(sheet, sheet.sliding || sheet.article || (p.study && p.role === 'throw'));
     const { kick = 1, lift = 1, spread = 1 } = p.motion ?? {};
     const knit = p.role === 'sock' || p.role === 'scarf' || p.role === 'faceCloth';
     const radius = (knit ? 0.12 : sheet.article ? 0.17 : 0.31) * spread;
-    const force = kick * (0.55 + 0.22 * Math.min(hit.stage, 4));
+    const force = kick * strength * (0.55 + 0.22 * Math.min(hit.stage, 4));
     if (sheet.hooks?.length && hit.stage >= 2 && p.box.max.y - hit.localPoint.y < 0.12) {
       const hook = sheet.hooks.reduce((a, b) =>
         a.bind.distanceToSquared(hit.localPoint) < b.bind.distanceToSquared(hit.localPoint) ? a : b,

@@ -27,7 +27,7 @@ const tools = [
   {
     id: 'pry',
     name: 'Pry bar',
-    effect: 'Lift a board or fitting',
+    effect: 'Pry apart or peel back',
     icon: `
     <path d="M4 53l7-2 4-3 29-37c8-10 18-4 16 6l-2 7-7 6 2-6-5 4 5-12c1-3-1-4-3-2L19 53l-7 4-8-1Z"/>
     <path opacity=".55" d="M16 46l-3 2L42 9l3-2ZM4 58l8 1 5-2-4 4Z"/>`,
@@ -35,7 +35,7 @@ const tools = [
   {
     id: 'saw',
     name: 'Chainsaw',
-    effect: 'Hold to cut wood',
+    effect: 'Hold to saw through',
     icon: `
     <g transform="scale(.91) rotate(-35 32 32)">
       <path d="M-1 30h6v-4h6v-5a6 6 0 0 1 6-6h8a5 5 0 0 1 5 5v7h4l3 4v13l-4 3H10l-5-3H0l-5 3-2-3 5-6Zm5 4H1v5h3Zm11-8h11v-6l-1-1h-8l-2 2Zm-4 6v2h11v-2Zm0 5v2h11v-2ZM29 33a4 4 0 1 0 0 8 4 4 0 1 0 0-8Z"/>
@@ -58,7 +58,7 @@ const tools = [
   {
     id: 'spray',
     name: 'Spray paint',
-    effect: 'Hold to paint freely',
+    effect: 'Hold to paint',
     icon: `
     <g transform="translate(2 4) scale(.94) rotate(-12 28 32)">
       <path d="M24 4h9v7h-9Zm-2 9h12l5 6H17Zm-6 8h24v34H16Zm5 6v2h14v-2Zm0 5v2h8v-2Zm-5 25h24l-2 3H18Z"/>

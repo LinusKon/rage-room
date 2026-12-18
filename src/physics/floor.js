@@ -120,15 +120,19 @@ function cutBed(g, reset) {
 }
 // Mortar is a separate, stationary surface. Its pick coordinates are in
 // the plane's own XY frame, unlike the packed tiles' absolute coordinates.
-export function chipMortar(mesh, point) {
+export function chipMortar(mesh, point, tool) {
   const g = mesh.geometry,
     { position, color } = g.attributes;
+  const r = tool === 'drill' ? 0.02 : tool === 'mallet' ? 0.067 : 0.04;
   for (let i = 0; i < position.count; i++) {
     const dx = position.getX(i) - point.x,
       dy = position.getY(i) - point.y;
-    const d = dx * dx + dy * dy;
-    if (d > 0.0016) continue;
-    const v = (1 - d / 0.0016) * (0.76 + 0.24 * Math.sin(i * 73));
+    const d =
+      tool === 'saw'
+        ? (dx * dx) / 0.013 ** 2 + (dy * dy) / 0.12 ** 2
+        : (dx * dx * (tool === 'pry' ? 3 : 1) + dy * dy) / (r * r);
+    if (d > 1) continue;
+    const v = (1 - d) * (0.76 + 0.24 * Math.sin(i * 73));
     position.setZ(i, Math.max(-0.006, position.getZ(i) - 0.0035 * v));
     const shade = Math.max(0.28, color.getX(i) - v * 0.6);
     color.setXYZ(i, shade, shade, shade);

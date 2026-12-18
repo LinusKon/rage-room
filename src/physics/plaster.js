@@ -140,7 +140,28 @@ function erode({ axis, u, v }, a, b, stamp) {
     0.09 * Math.cos(9 * angle + phase) +
     0.07 * Math.sin(19 * angle) +
     0.09 * grit;
-  const d = Math.hypot(x, y) / edge;
+  let d = Math.hypot(x, y) / edge;
+  if (stamp.layer) {
+    if (stamp.kerf) {
+      const along = stamp.kerf[u] * x + stamp.kerf[v] * y,
+        across = stamp.kerf[u] * y - stamp.kerf[v] * x;
+      d = Math.hypot(along, across * 6.8) / (0.89 + 0.11 * edge + 0.055 * Math.sin(along * 56));
+    } else if (stamp.tool === 'drill') d = Math.hypot(x, y) / (0.94 + 0.06 * edge);
+    else if (stamp.tool === 'axe' || stamp.tool === 'pry') {
+      // The face lattice rotates at a corner. Keep the blade upright on
+      // either wall and the pry teeth below the flake they lever away.
+      const across = axis === 'x' ? y : x,
+        along = axis === 'x' ? x : y;
+      if (stamp.tool === 'axe') {
+        const bevel = (across + 0.2 * along) * (3.65 - 1.65 * stamp.wear);
+        d = Math.hypot(bevel, 0.9 * along) / (0.86 + 0.14 * edge + 0.065 * grit);
+      } else {
+        const fan = Math.hypot(across / Math.max(0.16, 0.5 + 0.42 * along), (along - 0.17) * 1.16);
+        const teeth = Math.hypot((Math.abs(across) - 0.125) * 10, (along + 0.6) * 2.25);
+        d = Math.min(fan / (0.59 + 0.41 * edge), teeth);
+      }
+    }
+  }
   if (d >= 1) return 0;
   if (stamp.layer) {
     // Separate paint, chalk and sand. At breakthrough the ragged haunch
@@ -380,14 +401,30 @@ export function createPlaster(parts, marks) {
     const r = !layer
       ? radius(level)
       : hit.cut
-        ? hit.cut.radius * 1.62
+        ? hit.cut.radius * (hit.tool === 'saw' ? 1.17 : 1.62)
         : (layer === 'lime' ? 0.14 : layer === 'screed' ? 0.088 : 0.071) * (0.33 + 0.67 * wear);
     const reach = r * 2.22;
     const x = axis === 'x' ? point.z : point.x,
       y = axis === 'y' ? point.z : point.y;
     const row = Math.floor(y / course),
       col = Math.floor((x + 0.04 + row * brick * 0.5) / brick);
-    const stamp = { point, r, level, row, col, layer, open, wear, phase: index * 2.399 + point[axis] * 0.37 };
+    const stamp = {
+      point,
+      r,
+      level,
+      row,
+      col,
+      layer,
+      open,
+      wear,
+      tool: hit.tool,
+      phase: index * 2.399 + point[axis] * 0.37,
+    };
+    if (hit.localKerf) {
+      const line = hit.localKerf.clone().projectOnPlane(normal);
+      if (line.lengthSq() < 0.001) line[axes[(axes.indexOf(axis) + 1) % 3]] = 1;
+      stamp.kerf = line.normalize();
+    }
     hit.plaster.radius = r;
     hit.plaster.brick = !layer && level >= 3;
     // On undo the physics snapshot is already at the end of the history.
