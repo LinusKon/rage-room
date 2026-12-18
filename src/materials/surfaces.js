@@ -1,3 +1,5 @@
+import { paintLookup } from './spray-pages.js';
+
 // IDs are from the world's own palette. The photo and the meshes share one footprint in source pixels.
 export function surfaceShader(colors) {
   const ids = ['wood', 'metal', 'glass', 'fabric', 'plastic', 'paper', 'ceramic', 'screen']
@@ -134,6 +136,7 @@ uniform sampler2D localHits;
 uniform bool sideDamage;
 #ifdef APARTMENT
 uniform highp sampler2DArray sprayPaint;
+${paintLookup}
 float paintCover=0.;
 float paintShell=1.;
 float bareMetal=0.;
@@ -791,12 +794,7 @@ vec3 sideScars(vec3 c,int slot,float code,inout float relief,inout float wear,in
       if(!wall&&((axis==8.)!=(paintShell<.5)||dot(gl_FrontFacing?faceDir:-faceDir,n)<.18))continue;
       vec2 uv=wall?(abs(n.x)>.5?delta.zy:delta.xy)/mark.w+.5:q+.5;
       if(any(lessThan(uv,vec2(0)))||any(greaterThanEqual(uv,vec2(1))))continue;
-      if(!wall){
-        vec2 cell=mod(vec2(k,floor(k*.25)),4.);
-        uv=.25*(cell+clamp(uv,vec2(.5/64.),vec2(63.5/64.)));
-        k=floor(k/16.);
-      }
-      vec4 paint=textureLod(sprayPaint,vec3(uv,k),0.);
+      vec4 paint=readPaint(int(k),uv,wall);
       float alpha=paint.a;
       if(!wall)alpha*=1.-smoothstep(.012,.024,depth);
       if(alpha>0.){

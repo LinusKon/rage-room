@@ -1,6 +1,9 @@
 import * as T from 'three';
 import { createMarks } from '../materials/spuren.js';
 import { debris } from '../physics/debris.js';
+import { createUndo } from '../physics/undo.js';
+import { finishDraw, linkPrograms, watchGraphics } from './apartment-images.js';
+import { loadingStep } from './apartment-load.js';
 import { instrumentHit } from '../physics/instruments.js';
 import { timberContact } from '../physics/timber.js';
 import { seamAt } from '../textiles/textiles.js';
@@ -28,7 +31,7 @@ const seed = (x, y, n) => ((x + W * y) * 31337 + 1099 * n) >>> 0;
 // Linking GLSL doesn't create the native pipeline for the multisampled
 // room. The cube probe uses a different attachment format. Draw one small
 // representative per program into a matching pixel before handing over.
-async function primeSurfaces(renderer, scene, camera, variants, frame) {
+function primeSurfaces(renderer, scene, camera, variants, frame) {
   const sample = new T.Scene(),
     programs = new Map();
   sample.environment = scene.environment;
@@ -70,7 +73,6 @@ async function primeSurfaces(renderer, scene, camera, variants, frame) {
     } finally {
       for (const mesh of empty) mesh.count = 0;
     }
-    await renderer.readRenderTargetPixelsAsync(pixel, 0, 0, 1, 1, new Uint8Array(4));
   } finally {
     renderer.setRenderTarget(null);
     pixel.dispose();
@@ -92,7 +94,6 @@ export async function play(data, { qa, audio, pause }) {
   renderer.shadowMap.autoUpdate = false;
   const scene = new T.Scene();
   scene.background = new T.Color(0x292e30);
-  data.room.studio?.prepare?.(renderer, scene);
   const camera = new T.PerspectiveCamera(
     T.MathUtils.radToDeg(2 * Math.atan((H * 0.5) / data.canonical.focal)),
     W / H,
@@ -100,7 +101,7 @@ export async function play(data, { qa, audio, pause }) {
     data.room.studio?.continuous ? 4000 : 30,
   );
   const contact = contactLighting(renderer, camera, width, height, data.room.studio?.continuous);
-  const marks = createMarks(W, H, atlas, recipe.parts),
+  const marks = createMarks(W, H, atlas, recipe.parts, renderer.getContext()),
     swing = createSwing(data.room.studio?.view, scene);
   const room = buildRoom({ ...data, scene, marks }),
     chips = await debris(scene, room.box, room.rear, room.optics, room.windows);
@@ -116,7 +117,7 @@ export async function play(data, { qa, audio, pause }) {
     wheel;
   const continuous = () => tool === 'spray' || tool === 'saw' || tool === 'drill';
   const hits = [],
-    history = [],
+    history = createUndo(),
     stages = new Map();
   // Secondary impacts belong to the existing gesture. Replay the actual
   // contact decal and electronic fault, never the impulse or its sound.
@@ -140,7 +141,6 @@ export async function play(data, { qa, audio, pause }) {
     return { physics: structure.snapshot(), cloth: drapes?.snapshot(), count: hits.length };
   }
   function remember() {
-    if (history.length >= 16) history.shift();
     history.push(snapshot());
   }
   let dirty = true,
@@ -228,7 +228,8 @@ export async function play(data, { qa, audio, pause }) {
   el('#clear').disabled = false;
   el('#clear').onclick = () => {
     if (pause.state !== 'paused') return;
-    hits.length = history.length = pushes = 0;
+    history.clear();
+    hits.length = pushes = 0;
     restore(empty);
     input.reset();
     swing.reset();
@@ -568,6 +569,14 @@ export async function play(data, { qa, audio, pause }) {
             spray: { ...can.selected, shaking: can.shaking },
             held: !!held,
             undo: history.length,
+            memory: {
+              undoBytes: history.bytes,
+              paintBytes: marks.spray.bytes,
+              paintLayers: marks.spray.layers,
+              paintCapacity: marks.spray.ink.value.image.depth,
+              recovering: pause.recovering,
+              ...renderer.info.memory,
+            },
             hits: hits.map(
               ({
                 id,
@@ -747,6 +756,7 @@ export async function play(data, { qa, audio, pause }) {
       reticlePending = false;
       nextReticle = at + (equipment ? 60 : 0);
       const target = picker.at(0.5, 0.5, mode, true);
+      if (target?.piece != null) data.room.studio?.warmCuts?.(target.piece);
       stage.classList.toggle('aiming', !!target?.id);
     }
     wake();
@@ -771,7 +781,17 @@ export async function play(data, { qa, audio, pause }) {
       can.interrupt();
     }
   });
-  if (equipment) {
+  async function drawApartment(signal, restoring) {
+    const studio = data.room.studio;
+    studio.prepare(renderer, scene);
+    renderer.shadowMap.needsUpdate = true;
+    if (restoring) {
+      await studio.images.upload(renderer, signal);
+      signal.throwIfAborted();
+      marks.spray.restore();
+      still();
+      return finishDraw(renderer, signal);
+    }
     // Start the links in parallel before the probe's six views. Include the
     // hidden bricks, boards and fragments that a first blow can uncover.
     const variants = new T.Group(),
@@ -779,10 +799,6 @@ export async function play(data, { qa, audio, pause }) {
     scene.traverse((mesh) => {
       if (!mesh.isMesh || !mesh.material.isMeshStandardMaterial || seen.has(mesh.material)) return;
       seen.add(mesh.material);
-      // Compiling a material does not upload its images. Prime those before
-      // control passes to the player, not on the first turn into the bathroom.
-      if (mesh.material.map) renderer.initTexture(mesh.material.map);
-      if (mesh.material.normalMap) renderer.initTexture(mesh.material.normalMap);
       variants.children.push(mesh);
     });
     // The first spill and the first crack need a real draw too. Match the
@@ -802,25 +818,38 @@ export async function play(data, { qa, audio, pause }) {
     variants.add(film, new T.Mesh(crack, crackMaterial()));
     room.devices.prime(variants, crack);
     room.textiles.prime(variants, crack);
-    renderer.setRenderTarget(contact.frame);
     try {
-      await renderer.compileAsync(variants, camera, scene);
-      // In r170 compileAsync waits for the link, but reflection and the
-      // synchronous driver log check run only at first uniform access.
-      for (const program of renderer.info.programs) program.getUniforms();
-    } finally {
+      // Link while the image decoders run. Only reflect uniforms once the
+      // final upload has completed, never from a lost context's program list.
+      renderer.setRenderTarget(contact.frame);
+      renderer.compile(variants, camera, scene);
       renderer.setRenderTarget(null);
-    }
-    render(Infinity);
-    film.material.uniforms.roomProbe.value = scene.environment;
-    try {
-      await primeSurfaces(renderer, scene, camera, variants, contact.frame);
+      await studio.images.upload(renderer, signal);
+      signal.throwIfAborted();
+      loadingStep('Lighting the room…');
+      await linkPrograms(renderer, signal);
+      signal.throwIfAborted();
+      render(Infinity);
+      await finishDraw(renderer, signal);
+      signal.throwIfAborted();
+      film.material.uniforms.roomProbe.value = scene.environment;
+      primeSurfaces(renderer, scene, camera, variants, contact.frame);
+      await finishDraw(renderer, signal);
     } finally {
       film.material.uniforms.film.value.dispose();
       film.geometry.dispose();
       crack.dispose();
     }
-  } else render(Infinity);
+  }
+  function releaseApartment() {
+    data.room.studio.images.release();
+    scene.traverse((node) => {
+      node.geometry?.dispose();
+      if (node.isInstancedMesh) node.dispose();
+    });
+  }
+  if (equipment) await watchGraphics(renderer, pause, drawApartment, releaseApartment);
+  else render(Infinity);
   el('#start').textContent = '';
   wake();
 }

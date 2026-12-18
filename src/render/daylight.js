@@ -686,6 +686,11 @@ function cacheSun(scene, sun, sight) {
     skipped.length = 0;
     partial = shadow.map.scissorTest = false;
   };
+  // A restored context has no shadow texels, even for unchanged casters.
+  return () => {
+    casters.clear();
+    epoch = 0;
+  };
 }
 
 export function apartmentLight(model, box) {
@@ -743,11 +748,17 @@ export function apartmentLight(model, box) {
         .replace('#include <lights_fragment_end>', reflected)
         .replace('#include <opaque_fragment>', finish)}`;
   }
+  let invalidateSun;
+  function prepare(renderer, scene) {
+    dayExposure.value = 0;
+    invalidateSun?.();
+    prepareProbe(renderer, scene);
+  }
   function reflect(mirror) {
     return (renderer, scene, camera, parts, sight) => {
       if (!dayExposure.value) {
         captureApartment(renderer, scene);
-        cacheSun(scene, sun, sight);
+        invalidateSun ??= cacheSun(scene, sun, sight);
       }
       // Never meter a bright pixel or the reflected eye. The viewer's crossing
       // of each partition changes exposure equally in both passes.
@@ -759,5 +770,5 @@ export function apartmentLight(model, box) {
       mirror?.render(renderer, scene, camera, parts, sight);
     };
   }
-  return { prepare: prepareProbe, shade, update: field.update, reflect };
+  return { prepare, shade, update: field.update, reflect };
 }

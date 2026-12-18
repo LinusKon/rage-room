@@ -29,6 +29,7 @@ export function createPause(game) {
   const listeners = new Set();
   let loaded = false,
     failed = false,
+    recovering = false,
     paused = false,
     since = 0;
   let locked = document.pointerLockElement === canvas,
@@ -67,7 +68,7 @@ export function createPause(game) {
   function open() {
     if (document.pointerLockElement) document.exitPointerLock();
     if (!dialog.open) dialog.showModal();
-    q(failed ? '#menu' : '#resume').focus();
+    q(failed || recovering ? '#menu' : '#resume').focus();
   }
   function pause() {
     if (paused || failed) return;
@@ -78,7 +79,7 @@ export function createPause(game) {
   }
   // Only a direct gesture can restore pointer lock.
   function resume(gesture) {
-    if (!paused || failed) return;
+    if (!paused || failed || recovering) return;
     paused = false;
     message.hidden = true;
     dialog.close();
@@ -113,7 +114,7 @@ export function createPause(game) {
       if (e.key !== 'Escape') return;
       // Do not dismiss a new menu on a repeated Escape.
       if (paused) {
-        if (e.repeat || echo() || failed) e.preventDefault();
+        if (e.repeat || echo() || failed || recovering) e.preventDefault();
         return;
       }
       e.preventDefault();
@@ -128,7 +129,7 @@ export function createPause(game) {
   // Some browsers close a modal after repeated Escape without a cancellable event.
   dialog.addEventListener('close', () => {
     if (!paused) return;
-    if (failed || echo()) open();
+    if (failed || recovering || echo()) open();
     else resume(true);
   });
   document.addEventListener('pointerlockchange', () => {
@@ -147,7 +148,7 @@ export function createPause(game) {
     }
     full = now;
     labelFullscreen();
-    if (!failed) message.hidden = true;
+    if (!failed && !recovering) message.hidden = true;
   }
   for (const type of ['fullscreenchange', 'webkitfullscreenchange'])
     document.addEventListener(type, syncFullscreen);
@@ -169,6 +170,20 @@ export function createPause(game) {
     },
     pause,
     resume,
+    get recovering() {
+      return recovering;
+    },
+    recover(active) {
+      if (failed || recovering === active) return;
+      recovering = active;
+      for (const button of dialog.querySelectorAll('#resume, #undo, #clear, #pause-fullscreen'))
+        button.inert = active;
+      message.hidden = !active;
+      if (active) {
+        message.textContent = 'Restoring graphics…';
+        pause();
+      } else q('#resume').focus();
+    },
     start() {
       loaded = true;
       game.dataset.loaded = '';

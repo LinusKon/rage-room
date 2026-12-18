@@ -1,0 +1,160 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { setImmediate as flush } from 'node:timers/promises';
+import { getEventListeners } from 'node:events';
+import { readyWithin, roomAsset } from '../src/game/apartment-load.js';
+import { apartmentImages, watchGraphics } from '../src/game/apartment-images.js';
+
+function clock(t) {
+  const page = new EventTarget();
+  page.querySelector = () => null;
+  globalThis.document = page;
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'] });
+  t.mock.method(performance, 'now', () => Date.now());
+  t.after(() => {
+    delete globalThis.document;
+    assert.equal(getEventListeners(page, 'visibilitychange').length, 0);
+  });
+  return (ms, hidden) => {
+    if (hidden !== undefined) {
+      page.hidden = hidden;
+      page.dispatchEvent(new Event('visibilitychange'));
+    }
+    t.mock.timers.tick(ms);
+  };
+}
+
+const text = (response) => response.text();
+
+test('a slow body keeps its bytes across a long tab switch and continued progress', async (t) => {
+  const advance = clock(t);
+  let body;
+  const transfer = t.mock.method(globalThis, 'fetch', async (_, { signal }) => new Response(new ReadableStream({
+    start(controller) {
+      body = controller;
+      signal.addEventListener('abort', () => controller.error(signal.reason));
+    },
+  })));
+  const result = roomAsset('room', text);
+  await flush();
+  advance(14_000);
+  advance(180_000, true);
+  advance(14_000, false);
+  for (const byte of [65, 66, 67]) {
+    body.enqueue(Uint8Array.of(byte));
+    await flush();
+    advance(14_000);
+  }
+  body.close();
+  assert.equal(await result, 'ABC');
+  assert.equal(transfer.mock.callCount(), 1);
+});
+
+test('a body stalled after headers is discarded and only that asset is fetched again', async (t) => {
+  const advance = clock(t);
+  const requests = [];
+  t.mock.method(globalThis, 'fetch', async (url, { signal, cache }) => {
+    requests.push([url, cache]);
+    if (requests.length > 1) return new Response('complete');
+    return new Response(new ReadableStream({
+      start(controller) {
+        controller.enqueue(Uint8Array.of(65));
+        signal.addEventListener('abort', () => controller.error(signal.reason));
+      },
+    }));
+  });
+  const result = roomAsset('wood', text);
+  await flush();
+  advance(15_001);
+  assert.equal(await result, 'complete');
+  assert.deepEqual(requests, [['wood', 'default'], ['wood', 'reload']]);
+});
+
+test('permanent failures do not retry or leave queued downloads running', async (t) => {
+  clock(t);
+  const batch = new AbortController();
+  const transfer = t.mock.method(globalThis, 'fetch', async () => new Response(null, { status: 404 }));
+  await assert.rejects(roomAsset('missing', text, batch.signal), /404/);
+  batch.abort();
+  await assert.rejects(roomAsset('queued', text, batch.signal), { name: 'AbortError' });
+  assert.equal(transfer.mock.callCount(), 1);
+});
+
+test('a blocked module import eventually returns control, excluding time in the background', async (t) => {
+  const advance = clock(t);
+  const pending = readyWithin(new Promise(() => {}));
+  advance(180_000, true);
+  await flush();
+  advance(120_001, false);
+  await assert.rejects(pending, /timed out/);
+});
+
+test('only the newest graphics context can complete a launch or unlock play', async (t) => {
+  const advance = clock(t);
+  const canvas = new EventTarget(), draws = [];
+  const handles = new Map(), buffers = new Set();
+  const renderer = {
+    domElement: canvas, getContext: () => ({ isContextLost: () => false }),
+    properties: { dispose: () => handles.clear() },
+  };
+  let locked, failure;
+  const pause = { recover(active) { locked = active; }, fail(message) { failure = message; } };
+  const start = watchGraphics(renderer, pause, (signal, restoring) => {
+    const draw = Promise.withResolvers();
+    handles.set('paint', draw);
+    buffers.add(draw);
+    draws.push({ ...draw, signal, restoring });
+    return draw.promise;
+  }, () => buffers.clear());
+  canvas.dispatchEvent(new Event('webglcontextlost'));
+  assert.equal(handles.size + buffers.size, 0);
+  canvas.dispatchEvent(new Event('webglcontextrestored'));
+  draws[0].resolve();
+  await flush();
+  assert.ok(draws[0].signal.aborted && locked && !draws[1].restoring);
+  draws[1].resolve();
+  await start;
+  assert.equal(locked, false);
+  canvas.dispatchEvent(new Event('webglcontextlost'));
+  canvas.dispatchEvent(new Event('webglcontextrestored'));
+  assert.ok(draws[2].restoring);
+  canvas.dispatchEvent(new Event('webglcontextlost'));
+  draws[2].reject(new Error('old context'));
+  await flush();
+  assert.ok(locked && !failure);
+  advance(30_001);
+  assert.match(failure, /Exit/);
+  assert.equal(getEventListeners(canvas, 'webglcontextrestored').length, 0);
+});
+
+test('an unavailable GPU at startup cannot trap the loading screen', async (t) => {
+  const advance = clock(t);
+  const renderer = {
+    domElement: new EventTarget(), getContext: () => ({ isContextLost: () => true }),
+    properties: { dispose() {} },
+  };
+  const start = watchGraphics(renderer, null, () => assert.fail('no context'), () => {});
+  advance(30_001);
+  await assert.rejects(start, /did not recover/);
+});
+
+test('decoded textures have a bounded lifetime and can be uploaded again offline', async (t) => {
+  clock(t);
+  const textures = new Map(Array.from({ length: 17 }, (_, i) => [i, 'srgb']));
+  const images = apartmentImages(textures, (n) => n);
+  await images.fetch(async (n) => new Blob([String(n)]));
+  let live = 0, peak = 0;
+  globalThis.createImageBitmap = async (blob) => {
+    peak = Math.max(++live, peak);
+    return { id: Number(await blob.text()), close() { live--; } };
+  };
+  t.after(() => { delete globalThis.createImageBitmap; });
+  for (let pass = 0; pass < 2; pass++) {
+    const uploaded = new Set();
+    await images.upload({ initTexture(map) { uploaded.add(map.image.id); } }, new AbortController().signal);
+    assert.deepEqual(uploaded, new Set(textures.keys()));
+    assert.equal(live, 0);
+    assert.ok([...textures.values()].every((map) => map.image === null));
+  }
+  assert.ok(peak <= 3);
+});

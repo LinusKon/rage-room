@@ -1255,10 +1255,11 @@ export function buildRoom({
       base,
       glazing: clear ? glazing.get(id) : null,
       authored: !!studio,
-      cuts: studio?.fragments.get(index),
       toRoom: fit.clone().multiply(fromModel.clone().invert()),
       label: region.label,
     };
+    if (studio?.fragments.bind) studio.fragments.bind(part);
+    else part.cuts = studio?.fragments.get(index);
     marks.bindPart(part, geometry);
     mesh.userData.part = part;
     parts.push(part);
@@ -1593,6 +1594,7 @@ export function buildRoom({
     textiles,
     devices,
     windows,
+    cutCache: studio?.fragments.bind ? studio.fragments : null,
     scenery: studio?.scenery,
     rear,
     sills,

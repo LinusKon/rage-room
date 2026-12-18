@@ -443,12 +443,13 @@ function router(item, p, hit) {
       lip,
       nearest = Infinity,
       farthest = -1;
-    for (const g of p.cuts ?? []) {
+    for (const [i, g] of (p.cuts ?? []).entries()) {
       if (!g.boundingBox) g.computeBoundingBox();
       const d = g.boundingBox.distanceToPoint(hit.localPoint);
       if (d < nearest) {
         nearest = d;
-        rib = g;
+        // The same vent can be reloaded between blows or after undo.
+        rib = `${p.index}:${i}`;
       }
       if (d > farthest) {
         farthest = d;

@@ -707,6 +707,7 @@ test('opposite vent combs bend locally and independently; undo restores only the
     assert.ok(min.x >= cover.box.min.x && max.x <= cover.box.max.x && max.z <= cover.box.max.z);
   }
   fx.clear();
+  cover.cuts = cover.cuts.map((g) => g.clone()); // Undo discarded the decoded vent geometry.
   fx.mark(first);
   assert.ok(strike(cover, 2, right).hit.deviceHeld);
   const open = strike(cover, 3, left);

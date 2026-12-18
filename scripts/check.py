@@ -268,6 +268,44 @@ def switch_radio(page, key, genre):
     return song
 
 
+def check_stalled_start(browser, url):
+    """A pending room request must not trap the player behind the loading loop."""
+    page = browser.new_page(service_workers='block', reduced_motion='reduce')
+    pending = []
+    errors = []
+    page.on('pageerror', lambda e: errors.append(str(e)))
+    manifest = url + 'assets/flat-*.json'
+
+    def intercept(route):
+        request = route.request
+        if request.method != 'GET' or not request.url.startswith(url):
+            errors.append('unexpected request')
+            route.abort()
+        elif re.search(r'/flat-[\w-]{8}\.json$', request.url):
+            pending.append(route)  # simulate a connection that never produces headers
+        else:
+            route.continue_()
+
+    try:
+        page.route('**/*', intercept)
+        page.clock.install()
+        page.goto(url)
+        with page.expect_request(manifest):
+            page.locator('#quick-play').click()
+        require(page.locator('#start .loading-mug').is_visible(), 'Missing loading screen')
+        with page.expect_request(manifest):
+            page.clock.fast_forward(16_000)
+        page.clock.fast_forward(16_000)
+        page.locator('#game[data-state="failed"] #pause-menu[open]').wait_for()
+        require(len(pending) == 2 and not errors and not page.locator('#resume').is_visible(),
+                f'Expected one retry, then a recoverable failure: {errors[:3]}')
+        page.locator('#menu').click()
+        page.locator('#quick-play').wait_for()
+        print('Chromium: stalled request, one retry, exit to menu OK', flush=True)
+    finally:
+        page.close()
+
+
 def smoke(root, packed_parts, screenshot):
     from playwright.sync_api import sync_playwright
     with PreviewServer(('127.0.0.1', 0), lambda *args: Handler(*args, directory=root)) as server, sync_playwright() as pw:
@@ -342,8 +380,7 @@ def smoke(root, packed_parts, screenshot):
             page.keyboard.press('ArrowRight')
             check_title(page)
             page.locator('#quick-play').click()
-            # Three's compileAsync polls the driver with setTimeout. Leave the
-            # clock running until the first render, then step the inputs by hand.
+            # Keep shader and GPU waits on a running clock until the first render.
             ready = page.locator('#game:is([data-state="running"], [data-state="failed"], [data-state="paused"])')
             ready.wait_for(timeout=300_000 if sys.platform == 'linux' else 60_000)
             require(not errors and page.locator('#game').get_attribute('data-state') == 'running',
@@ -377,6 +414,8 @@ def smoke(root, packed_parts, screenshot):
             check_title(page)
             require(not errors, f'Browser failed: {errors[:5]}')
             print('Chromium: single map, project path, links, social card, old hash and exit OK')
+            page.close()
+            check_stalled_start(browser, url)
         finally:
             browser.close()
             server.shutdown()

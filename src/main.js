@@ -1,5 +1,6 @@
 import { createAudio } from './game/audio.js';
 import { createFoyer } from './game/foyer.js';
+import { readyWithin } from './game/apartment-load.js';
 import { createPause, lockPointer } from './game/pause.js';
 
 const lobby = document.querySelector('#lobby');
@@ -47,7 +48,7 @@ document.querySelector('#quick-play').onclick = async (event) => {
 
   try {
     await foyer(event, audio, loading);
-    const { launch } = await import('./game/session.js');
+    const { launch } = await readyWithin(import('./game/session.js'));
     await launch(audio, pause);
     pause.start();
     if (document.hidden) pause.pause();

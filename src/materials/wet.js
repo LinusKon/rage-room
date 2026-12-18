@@ -268,6 +268,9 @@ export function makePool(scene, surface, power) {
     if (!cells.size) return;
     if (!mesh) {
       mesh = wetFilm({ size, power, recipe: surface.recipe }, cols, rows, impacts, scene.environment);
+      mesh.onBeforeRender = () => {
+        mesh.material.uniforms.roomProbe.value = scene.environment;
+      };
       scene.add(mesh);
     }
     // Rasterise only the wet rectangle, not an apartment-sized transparent quad.
@@ -323,6 +326,13 @@ export function makePool(scene, surface, power) {
     return { state, ticks, impacts: rippling() ? impacts.slice() : null };
   }
   function restore(saved) {
+    if (!saved && mesh) {
+      mesh.removeFromParent();
+      mesh.material.uniforms.film.value.dispose();
+      mesh.material.dispose();
+      mesh.geometry.dispose();
+      mesh = null;
+    }
     clear();
     if (!saved) return;
     const a = saved.state;

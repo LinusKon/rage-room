@@ -56,14 +56,25 @@ export function createFoyer(lobby) {
     // level import can monopolise the main thread.
     const line = document.createElement('span');
     line.textContent = 'Bad day? We’re putting the good china out.';
-    loading.replaceChildren(loadingMug(reduced.matches), line);
+    const step = document.createElement('small');
+    step.className = 'room-step';
+    step.setAttribute('aria-live', 'off');
+    step.textContent = 'Opening room…';
+    loading.replaceChildren(loadingMug(reduced.matches), line, step);
     if (!reduced.matches) {
       audio.entry();
       lobby.classList.add('breaking');
       await glass.shatter(event);
     }
     glass.dispose();
-    video.remove();
     lobby.hidden = true;
+    // Removing a paused video alone can keep its decoder and last frames alive.
+    video.removeAttribute('src');
+    video.load();
+    video.remove();
+    still.removeAttribute('src');
+    title.querySelector('img').removeAttribute('src');
+    title.style.removeProperty('--letters');
+    button.onclick = null;
   };
 }
