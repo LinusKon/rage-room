@@ -1,7 +1,12 @@
 import { isCloth } from '../physics/joints.js';
 import { RESONANCE_RATE, resonanceFrames, resonate } from '../physics/instruments.js';
-import leanbackUrl from '../../content/foyer/leanback.mp3?url&no-inline';
-import westsideUrl from '../../content/foyer/westside.mp3?url&no-inline';
+import { createRadio } from './radio.js';
+import leanback from '../../content/foyer/leanback.mp3?url&no-inline';
+import quietHours from '../../content/foyer/quiet-hours.mp3?url&no-inline';
+import lastTrain from '../../content/foyer/last-train.mp3?url&no-inline';
+import westside from '../../content/foyer/westside.mp3?url&no-inline';
+import curbside from '../../content/foyer/curbside.mp3?url&no-inline';
+import dropCloth from '../../content/foyer/drop-cloth.mp3?url&no-inline';
 import contactsUrl from '../../content/foyer/contacts.wav?url&no-inline';
 import cues from '../../content/foyer/contacts.json';
 import courtyardUrl from '../../content/audio/courtyard.wav?url&no-inline';
@@ -58,6 +63,14 @@ const SWING = 2;
 const BREAK = 3;
 const CONTACT = 4;
 const MASTER_GAIN = 0.68;
+const MUSIC = {
+  leanback,
+  'quiet-hours': quietHours,
+  'last-train': lastTrain,
+  westside,
+  curbside,
+  'drop-cloth': dropCloth,
+};
 const MUSIC_GAIN = 0.3;
 const DUCK_GAIN = 0.108;
 const REFLECTIONS = [
@@ -182,7 +195,7 @@ function makeOutput(context) {
   master.gain.value = MASTER_GAIN;
   dry.connect(master).connect(context.destination);
 
-  // The mastered stereo loop bypasses both the Foley compressor and the room.
+  // The radio bypasses both the Foley compressor and the room.
   const music = context.createGain();
   music.gain.value = MUSIC_GAIN;
   music.connect(master);
@@ -286,36 +299,13 @@ export function createAudio(button) {
     return context.decodeAudioData(await response.arrayBuffer());
   }
 
-  // Keep the last groove until its replacement is decoded. A rapid tool
-  // change cancels the pending choice, never the fade on an existing voice.
-  const tracks = new Map();
-  let selected = leanbackUrl,
-    current;
-  function startLoop() {
-    if (!audible() || current?.url === selected) return;
-    const track = tracks.get(selected);
-    if (!track?.buffer) return;
-    const now = context.currentTime;
-    if (current) {
-      const { gain, source, start, track: previous } = current;
-      previous.offset = (now - start) % source.buffer.duration;
-      gain.gain.setTargetAtTime(0, now, 0.087);
-      source.stop(now + 0.53);
-    }
-    const source = context.createBufferSource(),
-      gain = context.createGain();
-    source.buffer = track.buffer;
-    source.loop = true;
-    source.connect(gain).connect(output.music);
-    gain.gain.value = 0;
-    gain.gain.setTargetAtTime(1, now, current ? 0.093 : 0.18);
-    source.start(now, track.offset);
-    current = { url: selected, gain, source, track, start: now - track.offset };
-  }
-  function score(spray) {
-    selected = spray ? westsideUrl : leanbackUrl;
-    startLoop();
-  }
+  const stream = new Audio();
+  const radio = createRadio(stream, MUSIC, (failed) => {
+    if (musicFailed === failed) return;
+    musicFailed = failed;
+    showState();
+  });
+
   function entry() {
     if (!context || !active()) return;
     // The synthesized crack is available synchronously on the first click.
@@ -362,20 +352,6 @@ export function createAudio(button) {
     buffers.set('crumble', crumble(context));
     buffers.set('pane-snap', paneSnap(context));
     buffers.set('water', waterSound(context));
-    for (const url of [leanbackUrl, westsideUrl]) {
-      const track = { offset: 0 };
-      tracks.set(url, track);
-      decode(url)
-        .then((buffer) => {
-          track.buffer = buffer;
-          startLoop();
-        })
-        .catch((error) => {
-          musicFailed = true;
-          showState();
-          console.warn('Music:', error);
-        });
-    }
     decode(contactsUrl)
       .then((buffer) => buffers.set('contacts', buffer))
       .catch((error) => {
@@ -399,16 +375,18 @@ export function createAudio(button) {
   }
 
   function resume() {
+    // Both playback permissions can require the original gesture.
+    radio.setActive(true);
     context.resume().then(
       () => {
         if (contextFailed) {
           contextFailed = false;
           showState();
         }
-        startLoop();
       },
       (error) => {
         if (!active()) return;
+        radio.setActive(false);
         contextFailed = true;
         showState();
         console.warn('AudioContext.resume', error);
@@ -428,11 +406,13 @@ export function createAudio(button) {
         return;
       }
       output = makeOutput(context);
+      context.createMediaElementSource(stream).connect(output.music);
       contextFailed = false;
       showState();
       syncPlayback();
       loadSounds();
     } else if (!paused && context.state !== 'running') resume();
+    else if (!paused) radio.setActive(true);
   }
 
   function syncPlayback() {
@@ -444,7 +424,8 @@ export function createAudio(button) {
     } else {
       output.master.gain.value = 0;
       stop();
-      // Freeze the loop's playhead. Inactive documents may reject suspend; stay muted.
+      // Suspending Web Audio alone does not pause a media element.
+      radio.setActive(false);
       context.suspend().catch((error) => console.warn('AudioContext.suspend', error));
     }
   }
@@ -976,7 +957,7 @@ export function createAudio(button) {
   return {
     unlock,
     entry,
-    score,
+    radio,
     swing,
     motor,
     rattle,

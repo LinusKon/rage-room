@@ -317,6 +317,19 @@ def smoke(root, packed_parts, screenshot):
             require(renderer, 'Lost WebGL context')
             print(f'WebGL: {renderer}', flush=True)
             page.wait_for_load_state('networkidle')
+            # A number key switches stations without opening the tool wheel.
+            current = page.evaluate('__rage().radio')
+            page.keyboard.press('r')
+            song = page.evaluate('__rage().radio')
+            title = page.locator('#radio-title')
+            require(song['genre'] == 'spray' and song['track'] != current['track']
+                    and title.is_visible() and song['title'] in title.inner_text(),
+                    'R did not announce the next spray track')
+            page.wait_for_load_state('networkidle')
+            page.keyboard.press('1')
+            require(page.evaluate('__rage().radio.genre === "lofi"') and not title.is_visible(),
+                    'A spray track remained on screen after switching to the axe')
+            page.wait_for_load_state('networkidle')
             page.keyboard.press('Escape')
             page.locator('#menu').click()
             page.locator('#quick-play').wait_for()

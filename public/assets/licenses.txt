@@ -11,6 +11,8 @@ The third-party materials credited below retain their stated licenses.
 Music and sound design
 
 Original Lo-Fi instrumental and West Coast track made with MiniMax Music 3.
+Hairline (menu), Quiet Hours, Last Train, Curbside and Drop Cloth made with Suno v6.
+The alternate menu score uses synthesized piano, bass, percussion and glass.
 Footsteps sampled from four Kling 4.5 Preview studies. Object contacts adapted
 from the apartment's own HappyWan material studies.
 Tool sounds sampled from five motion studies generated with FLUX 3 Max.

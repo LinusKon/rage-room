@@ -1,12 +1,12 @@
 import * as T from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { isIdentity } from './surface-bounds.js';
 
 // Keep the original meshes for picking and Rapier. The render copy batches
 // only rigid, fixed finishes; a raised board or a cut leaves it immediately.
 export function finishBatches(parts, actors) {
   const sections = new Map(),
-    updates = [],
-    identity = new T.Matrix4();
+    updates = [];
   const fixedRoles = new Set(['tile', 'screed', 'roof', 'wall', 'fixture']);
   const rigidRoles = new Set(['body', 'rail', 'leg', 'base', 'board', 'splashback', 'entryTrim', 'volume']);
   for (const p of parts) {
@@ -15,7 +15,7 @@ export function finishBatches(parts, actors) {
       p.weave ||
       p.base.transparent ||
       p.mesh.children.length ||
-      !p.mesh.matrix.equals(identity)
+      !isIdentity(p.mesh.matrix)
     )
       continue;
     const building = p.profile === 'architecture';
@@ -75,7 +75,7 @@ export function finishBatches(parts, actors) {
             part.geometry === g &&
             !part.children.length &&
             !g.attributes.compression &&
-            part.matrix.equals(identity),
+            isIdentity(part.matrix),
         );
         part.userData.batch = fixed ? mesh : null;
         part.visible = present && !fixed;

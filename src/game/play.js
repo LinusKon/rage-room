@@ -227,11 +227,13 @@ export async function play(data, { qa, audio, pause }) {
   // Restart is always possible: it also brings a player who only walked back to the start.
   el('#clear').disabled = false;
   el('#clear').onclick = () => {
+    if (pause.state !== 'paused') return;
     hits.length = history.length = pushes = 0;
     restore(empty);
     input.reset();
     swing.reset();
-    pause?.resume(true);
+    audio.radio.next();
+    pause.resume(true);
   };
   // Pressure pulses share one undo point with the whole pass, even across
   // successive parts. A miss never spends one of the sixteen undo slots.
@@ -464,12 +466,34 @@ export async function play(data, { qa, audio, pause }) {
     dirty = true;
     update();
   }
+  let caption, timer;
+  function hideTitle() {
+    clearTimeout(timer);
+    caption?.remove();
+  }
+  function setTitle({ genre, title, failed }) {
+    caption.textContent = failed ? 'Music unavailable' : `${genre === 'lofi' ? 'Lo-Fi' : 'West Coast'} · ${title}`;
+  }
+  function nextTrack() {
+    if (!caption) {
+      caption = document.createElement('output');
+      caption.id = 'radio-title';
+      caption.style.cssText =
+        'position:absolute;top:max(18px,env(safe-area-inset-top));left:50%;transform:translateX(-50%);' +
+        'pointer-events:none;font-size:13px;letter-spacing:.02em;color:#fff;background:#161311b8;padding:7px 14px;border-radius:24px;white-space:nowrap';
+    }
+    audio.radio.next(setTitle);
+    stage.append(caption);
+    clearTimeout(timer);
+    timer = setTimeout(hideTitle, 1800);
+  }
   const input = controls({
     canvas,
     room,
     camera,
     move,
     footstep: audio.footstep,
+    nextTrack,
     unlock: () => audio.unlock(),
     live: () => running() && !wheel?.open,
     continuous,
@@ -492,6 +516,7 @@ export async function play(data, { qa, audio, pause }) {
       enabled: running,
       openChange(open) {
         if (open) {
+          hideTitle();
           input.halt(true);
           can.interrupt();
           current = queued = null;
@@ -500,12 +525,13 @@ export async function play(data, { qa, audio, pause }) {
         dirty = true;
       },
       select(id) {
+        hideTitle();
         release();
         can.interrupt();
         current = queued = null;
         tool = id;
         swing.setTool(tool, poseTime);
-        audio.score(tool === 'spray');
+        audio.radio.select(tool === 'spray');
         dirty = true;
       },
     });
@@ -537,6 +563,7 @@ export async function play(data, { qa, audio, pause }) {
             variant: current?.variant,
             tool,
             wheel: !!wheel?.open,
+            radio: audio.radio.status(),
             spray: { ...can.selected, shaking: can.shaking },
             held: !!held,
             undo: history.length,
@@ -737,6 +764,7 @@ export async function play(data, { qa, audio, pause }) {
       frozen = performance.now();
       cancelAnimationFrame(raf);
       raf = 0;
+      hideTitle();
       wheel?.cancel();
       input.halt();
       can.interrupt();
