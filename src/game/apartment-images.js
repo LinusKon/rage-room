@@ -28,7 +28,7 @@ export function apartmentImages(textures, url) {
       entry.blob = await download(entry.href, (response) => response.blob());
     });
   }
-  function upload(renderer, signal) {
+  function upload(renderer, signal, progress) {
     let count = 0;
     return visit(entries, 3, async ({ map, blob }) => {
       signal.throwIfAborted();
@@ -40,6 +40,7 @@ export function apartmentImages(textures, url) {
         map.image = bitmap;
         map.needsUpdate = true;
         renderer.initTexture(map);
+        progress();
         if (++count % 8 === 0) loadingStep(`Applying textures · ${count} / ${entries.length}`);
       } finally {
         map.image = null;
@@ -55,7 +56,7 @@ export function apartmentImages(textures, url) {
 
 // Don't synchronously query every uniform while the driver is still linking.
 // Yield between batches even on drivers without parallel shader compilation.
-export async function linkPrograms(renderer, signal) {
+export async function linkPrograms(renderer, signal, progress) {
   let start = performance.now();
   for (const program of renderer.info.programs) {
     while (!program.isReady() || performance.now() - start > 16) {
@@ -64,6 +65,7 @@ export async function linkPrograms(renderer, signal) {
       start = performance.now();
     }
     program.getUniforms();
+    progress();
   }
 }
 
@@ -120,7 +122,9 @@ export function watchGraphics(renderer, pause, draw, release) {
       controller = new AbortController();
       const { signal } = controller;
       try {
-        await draw(signal, ready);
+        // Only completed work counts. Polling a stuck shader or fence must
+        // still time out. Each draw keeps its own context's timer.
+        await draw(signal, ready, deadline.touch);
         if (signal.aborted || renderer.getContext().isContextLost()) return;
         deadline.stop();
         ready = true;

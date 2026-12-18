@@ -781,15 +781,16 @@ export async function play(data, { qa, audio, pause }) {
       can.interrupt();
     }
   });
-  async function drawApartment(signal, restoring) {
+  async function drawApartment(signal, restoring, progress) {
     const studio = data.room.studio;
     studio.prepare(renderer, scene);
     renderer.shadowMap.needsUpdate = true;
     if (restoring) {
-      await studio.images.upload(renderer, signal);
+      await studio.images.upload(renderer, signal, progress);
       signal.throwIfAborted();
       marks.spray.restore();
       still();
+      progress();
       return finishDraw(renderer, signal);
     }
     // Start the links in parallel before the probe's six views. Include the
@@ -824,16 +825,21 @@ export async function play(data, { qa, audio, pause }) {
       renderer.setRenderTarget(contact.frame);
       renderer.compile(variants, camera, scene);
       renderer.setRenderTarget(null);
-      await studio.images.upload(renderer, signal);
+      progress();
+      await studio.images.upload(renderer, signal, progress);
+      signal.throwIfAborted();
+      loadingStep('Preparing materials…');
+      await linkPrograms(renderer, signal, progress);
       signal.throwIfAborted();
       loadingStep('Lighting the room…');
-      await linkPrograms(renderer, signal);
-      signal.throwIfAborted();
       render(Infinity);
+      progress();
       await finishDraw(renderer, signal);
       signal.throwIfAborted();
+      loadingStep('Finishing surfaces…');
       film.material.uniforms.roomProbe.value = scene.environment;
       primeSurfaces(renderer, scene, camera, variants, contact.frame);
+      progress();
       await finishDraw(renderer, signal);
     } finally {
       film.material.uniforms.film.value.dispose();
