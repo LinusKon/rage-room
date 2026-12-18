@@ -619,15 +619,21 @@ export function createAudio(button) {
       play('tool-axe', time, 0.5, pan, rate, 9400, BREAK);
     if (hit.tool === 'drill' || hit.tool === 'saw') {
       if (!broken && !electric && !hit.instrument && !hit.spill) {
-        play(
-          kind === 'metal' ? 'metal-b' : 'crumble',
-          time,
-          0.11,
-          pan,
-          1.3 + 0.4 * unit(variant),
-          5400,
-          DETAIL,
-        );
+        const contact =
+          kind === 'metal'
+            ? 'metal-b'
+            : kind === 'glass' || kind === 'screen'
+              ? 'glass-clink'
+              : kind === 'wood'
+                ? 'wood-knock'
+                : kind === 'plastic'
+                  ? 'plastic-knock'
+                  : kind === 'paper'
+                    ? 'paper-a'
+                    : kind === 'fabric'
+                      ? 'cloth-rustle'
+                      : 'crumble';
+        play(contact, time, 0.11, pan, 1.3 + 0.4 * unit(variant), 5400, DETAIL);
         return;
       }
     } else if (apartment && !hit.landing)

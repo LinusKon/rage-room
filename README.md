@@ -16,9 +16,12 @@ Rage Room is a first-person physics sandbox in a furnished apartment. It runs in
 | Look | Mouse or arrow keys. Click to capture the mouse. |
 | Choose a tool | Hold Q, point and release, or press 1–6 |
 | Use a tool | Click or press Space. Hold for the chainsaw, drill or spray can. |
+| Toggle fullscreen | Press F while playing or use the pause menu, where supported. |
 | Open or close the front door | Press E |
 | Pull fabric | Hold E, move, then release |
 | Pause, undo or restart | Press Esc to open the menu. You can undo up to 16 actions. |
+
+Keep the chainsaw or drill on a surface to work through it. The spray can only paints. Hold it still against a wall to make the paint drip. A continuous pass takes one undo step, even across several objects.
 
 On a touchscreen, drag the left stick to move and swipe the room to look around. Tap the tool icon to switch. Aim with the dot, then tap to hit or hold and drag to paint.
 

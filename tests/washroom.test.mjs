@@ -181,6 +181,24 @@ test('sink waste and strainer have independent wear from the bowl and the pressu
   assert.ok(water.metrics().jets[0] > 0);
 });
 
+test('a precision cut drops only the fittings downstream of the severed mount', () => {
+  const { part, start } = fixtures();
+  const bowl = part(5, 'basin', 'basin', 0.84, 'ceramic'),
+    waste = part(5, 'basin', 'waste', 0.73, 'metal');
+  const plug = part(5, 'basin', 'stopper', 0.75, 'metal');
+  const sink = part(9, 'sink', 'basin', 0.81, 'metal'),
+    mixer = part(9, 'tap', 'mixer', 0.91, 'metal');
+  const tube = part(9, 'tap', 'spout', 1.04, 'metal'),
+    tip = part(9, 'tap', 'aerator', 1.02, 'metal');
+  const valve = part(9, 'tap', 'valve', 0.94, 'metal'),
+    knob = part(9, 'tap', 'tap', 0.96, 'metal');
+  const strike = start();
+  assert.deepEqual(strike(bowl, 1, 'saw').out, new Set([bowl, waste, plug]));
+  assert.deepEqual(strike(tube, 1, 'drill').out, new Set([tube, tip]));
+  assert.deepEqual(strike(mixer, 1, 'pry').out, new Set([mixer, valve, knob]));
+  assert.ok(!sink.loose);
+});
+
 test('a cut through the shower insert lifts the grate, not the lower flange or the ceramic tray', () => {
   const { part, start, byId } = fixtures();
   const grate = part(3, 'shower-tray', 'grate', 0.0315, 'metal'),

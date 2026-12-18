@@ -474,7 +474,27 @@ export function createMarks(w, h, evidence, parts) {
   }) {
     // A deepening blow at the same spot extends the fissures. Don't add a
     // shader iteration per click or keep overpainting the same chalk dust.
-    if (plaster) {
+    if (axis === 5 || axis === 6) {
+      // Coalesce adjacent motor samples only. Paint applied over an older
+      // cut must remain below the new one when the action is replayed.
+      const i = field[piece * 4 + 1] * 4;
+      if (
+        i &&
+        field[i + 11] === axis &&
+        Math.abs(field[i + 7] - index) < 0.04 &&
+        field[i + 4] * localNormal.x + field[i + 5] * localNormal.y + field[i + 6] * localNormal.z > 0.99 &&
+        (field[i] - localPoint.x) ** 2 +
+          (field[i + 1] - localPoint.y) ** 2 +
+          (field[i + 2] - localPoint.z) ** 2 <
+          0.004 ** 2
+      ) {
+        if (reach > field[i + 3]) {
+          field[i + 3] = reach;
+          localHits.value.needsUpdate = true;
+        }
+        return;
+      }
+    } else if (plaster && axis === 3) {
       for (let i = field[piece * 4] * 4; i; i = field[i + 8] * 4) {
         if (
           field[i + 11] !== 3 ||
@@ -554,12 +574,23 @@ export function createMarks(w, h, evidence, parts) {
   }
   function add(hit) {
     if (hit.cut) {
-      // Above the grain and plaster codes: paint layer (4), bore (5), kerf (6).
+      if (hit.plaster) addSide(hit);
+      // Axis codes 4, 7 and 8 are reserved for paint projection charts.
       addSide({ ...hit, axis: hit.tool === 'saw' ? 6 : 5, index: hit.cut.angle, reach: hit.cut.radius });
       return;
     }
     if (hit.unmapped) {
       addSide(hit);
+      if (hit.study && !hit.seam && !hit.plaster && !hit.landing) {
+        const axis = hit.tool === 'pry' ? 10 : hit.tool === 'axe' ? 11 : hit.tool === 'mallet' ? 12 : 0;
+        if (axis)
+          addSide({
+            ...hit,
+            axis,
+            index: axis === 11 ? 1.18 + 0.18 * (hit.variant ?? 0) : 1.57,
+            reach: axis === 10 ? 0.053 : axis === 11 ? 0.076 : 0.095,
+          });
+      }
       return;
     }
     const { x, y, kind, id, index, seed } = hit;

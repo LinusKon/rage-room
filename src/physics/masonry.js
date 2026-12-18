@@ -35,7 +35,7 @@ export function masonryContact(p, hit, hits) {
   const sheet = layer !== 'brick' && layer !== 'splashback';
   const site = sheet ? (hit.plaster ??= plasterContact(p, hit, hits)) : null;
   const index = site?.index ?? `${p.index}:${blockAt(p, hit)}`;
-  const power = hit.tool === 'mallet' ? 4 : hit.tool === 'pry' ? 1 : 2;
+  const power = hit.tool === 'saw' ? 8 : hit.tool === 'mallet' ? 4 : hit.tool === 'pry' ? 3 : 2;
   let load = power;
   for (let i = hits.length - 1; i >= 0; i--) {
     const m = hits[i].masonry;
@@ -61,12 +61,13 @@ export function masonryRelease(p, hit) {
   const { layer, load } = hit.masonry,
     site = hit.plaster;
   const limit = site?.lip ? 4 : strength[layer];
-  const open = load >= limit || hit.tool === 'drill';
+  const open = load >= limit || hit.tool === 'drill' || hit.tool === 'saw';
   if (site) {
     site.open = open;
     site.wear = Math.min(1, load / limit);
     hit.scatter = hit.tool === 'drill' ? 3 : Math.min(18, 4 + load * 2);
-    if (layer === 'screed') hit.effect = open ? 'Screed hollowed out' : 'Aggregate loosened';
+    if (hit.tool === 'saw') hit.effect = 'Channel cut through';
+    else if (layer === 'screed') hit.effect = open ? 'Screed hollowed out' : 'Aggregate loosened';
     else if (layer === 'grout') hit.effect = open ? 'Mortar removed' : 'Mortar chipped';
     else
       hit.effect = open

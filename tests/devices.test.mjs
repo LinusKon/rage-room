@@ -86,7 +86,7 @@ function device(profile, study) {
     for (const p of parts.slice(1)) scene.add(p.mesh);
     const structure = createStructure(scene, room, chips);
     const history = [];
-    function strike(p, localPoint = p.center, tool = 'mallet', shard) {
+    function strike(p, localPoint = p.center, tool = 'mallet', shard, contact) {
       const stage = history.length + 1,
         mesh = p.shards?.[shard]?.mesh ?? p.mesh;
       const hit = {
@@ -105,6 +105,7 @@ function device(profile, study) {
         nx: 0,
         nz: 1,
         electric: false,
+        ...contact,
       };
       fx.contact(hit);
       structure.strike(hit);
@@ -379,6 +380,40 @@ test('a real aperture through the TV first reaches the light guide, then the pop
   assert.equal(trace(), screen.mesh);
   assert.ok(!screen.shards && !screen.loose);
   assert.ok(strike(screen, at).electric);
+});
+
+test('the chain opens a slot across the TV, the bit punches a spot, and each tool can reach the diffuser', async (t) => {
+  const { add, physical } = device('tv', 'tv');
+  const screen = add('screen', 'display', box(0, 1, 0, 1.098, 0.618, 0.005));
+  const guide = add('plastic', 'lightGuide', box(0, 1, -0.006, 1.098, 0.618, 0.006));
+  const { strike, save, restore } = await physical(t),
+    rest = save();
+  const at = new T.Vector3(0, 1, 0.0025);
+  function trace(x, y) {
+    const ray = new T.Raycaster(new T.Vector3(x, y, 0.1), new T.Vector3(0, 0, -1));
+    const meshes = [screen, guide]
+      .flatMap((p) => p.shards ?? [p])
+      .filter((p) => !p.loose)
+      .map((p) => p.mesh);
+    return ray.intersectObjects(meshes, false)[0]?.object;
+  }
+  for (const tool of ['axe', 'mallet', 'pry', 'saw', 'drill']) {
+    const contact = { pressure: 6 };
+    if (tool === 'saw' || tool === 'drill') contact.cut = { angle: 0, radius: 0.1 };
+    if (tool === 'saw') contact.localKerf = new T.Vector3(0, 1, 0);
+    let event = strike(screen, at, tool, undefined, contact);
+    if (event.deviceHeld) event = strike(screen, at, tool, undefined, contact);
+    assert.ok(event.electric && event.broken, tool);
+    assert.equal(trace(0, 1), guide.mesh, tool);
+    assert.ok(!guide.loose && screen.shards.some((q) => !q.loose), tool);
+    if (tool === 'saw') {
+      assert.equal(trace(0, 1.093), guide.mesh);
+      assert.notEqual(trace(0.035, 1), guide.mesh);
+    }
+    if (tool === 'drill') assert.notEqual(trace(0, 1.03), guide.mesh);
+    restore(rest);
+    assert.equal(trace(0, 1), screen.mesh);
+  }
 });
 
 test('a corner puncture clips its cells to the bezel without dropping the rest of the glass', async (t) => {

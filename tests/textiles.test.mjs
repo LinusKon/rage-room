@@ -426,6 +426,116 @@ test('a nearby sofa hit widens one seam, a remote one starts afresh and neither 
   assert.equal(seat.mesh.children.length, 0);
 });
 
+function textilePick(p) {
+  const camera = new T.PerspectiveCamera(60, 1, 0.02, 10);
+  camera.rotation.x = -Math.PI / 2;
+  const picker = createPicker(
+    {
+      parts: [null, p],
+      selected: [p.mesh],
+      scenery: true,
+      colors: ['unknown', 'fabric'],
+      lens: 850,
+      depthStep: 0.03,
+    },
+    camera,
+    [{ rect: [0, 0, 100, 100] }],
+  );
+  return (x = 0, z = 0) => {
+    camera.position.set(x, 2, z);
+    camera.updateMatrixWorld();
+    return picker.at(0.5, 0.5, 'walk');
+  };
+}
+function strike(cloth, p, point, tool, history, time) {
+  const h = { ...point, tool };
+  h.seam = seamAt(h, history);
+  h.stage = 1 + history.filter((q) => stageKey(q) === stageKey(h)).length;
+  history.push(h);
+  cloth.hit(p, h, time);
+  cloth.tick(time + 0.5);
+  return h;
+}
+
+for (const kind of ['throw', 'seat', 'rug'])
+  test(`${kind}: tool openings cut the picked skin and rewind`, () => {
+    const p = kind === 'throw' ? blanket('throw', 1, 0.99) : panel(kind === 'seat' ? 'chair' : 'cloth', kind, 1);
+    if (kind === 'seat') {
+      const g = (p.mesh.geometry = new T.BoxGeometry(0.447, 0.029, 0.431).translate(0, 0.9855, 0));
+      g.setAttribute('fibreRest', g.attributes.position);
+      g.computeBoundingBox();
+      p.box.copy(g.boundingBox);
+      p.box.getSize(p.size);
+    }
+    p.study = kind === 'seat' ? 'chair' : kind;
+    p.mesh.material.side = T.DoubleSide;
+    const cloth = createTextiles([p]),
+      pick = textilePick(p);
+    if (kind === 'throw') assert.ok(p.drape);
+    const start = pick().localPoint;
+    for (const tool of ['saw', 'drill', 'pry']) {
+      strike(cloth, p, pick(), tool, [], 0);
+      assert.ok(!pick(), `${tool} should pass through both faces`);
+      assert.equal(!pick(0.105, 0), tool === 'saw', 'only the saw makes a long slit');
+      if (tool === 'drill') assert.ok(pick(0, 0.038), 'the bore leaves the surrounding fabric intact');
+      if (tool === 'pry') assert.ok(p.mesh.geometry.boundingBox.max.y > start.y + 0.02, 'hook raises one bank');
+      assert.ok(pick(0.2, 0.19), 'remote fibres survive');
+      cloth.clear();
+      assert.ok(pick().localPoint.distanceTo(start) < 1e-5);
+      assert.ok(pick(0.105, 0) && pick(0, 0.038));
+      assert.equal(p.mesh.children.length, 0);
+    }
+  });
+
+test('a bit narrower than a coarse fold still pierces the face under the reticle', () => {
+  const p = panel('cloth', 'foldedTowel', 1);
+  const g = (p.mesh.geometry = new T.PlaneGeometry(0.36, 0.36, 4, 4).rotateX(-Math.PI / 2).translate(0, 1, 0));
+  g.setAttribute('fibreRest', g.attributes.position);
+  g.computeBoundingBox();
+  p.box.copy(g.boundingBox);
+  p.box.getSize(p.size);
+  p.study = 'folded-towels';
+  const cloth = createTextiles([p]),
+    pick = textilePick(p);
+  strike(cloth, p, pick(0.008, 0.011), 'drill', [], 0);
+  assert.ok(!pick(0.008, 0.011) && pick(-0.04, -0.04));
+  cloth.clear();
+  assert.ok(pick(0.008, 0.011));
+});
+
+test('another saw cycle caught on the lip extends the same cut through both skins', () => {
+  const p = blanket('throw', 1, 0.99),
+    history = [];
+  p.study = 'throw';
+  p.mesh.material.side = T.DoubleSide;
+  const cloth = createTextiles([p]),
+    pick = textilePick(p);
+  strike(cloth, p, pick(), 'saw', history, 0);
+  assert.ok(pick(0.155, 0));
+  const second = strike(cloth, p, pick(0, 0.032), 'saw', history, 1);
+  assert.equal(second.stage, 2);
+  assert.ok(!pick(0.155, 0));
+});
+
+test('a new bore beside a saw cut preserves the slit; replay removes only the later damage', () => {
+  const p = panel('cloth', 'rug', 1),
+    cloth = createTextiles([p]),
+    pick = textilePick(p),
+    history = [];
+  const saw = strike(cloth, p, pick(), 'saw', history, 0);
+  const state = cloth.drapes.snapshot(),
+    pose = p.mesh.geometry.attributes.position.array.slice();
+  const drill = strike(cloth, p, pick(0, 0.058), 'drill', history, 1);
+  assert.equal(drill.stage, 1);
+  assert.ok(!pick(0.1, 0) && !pick(0, 0.058));
+  cloth.clear();
+  cloth.hit(p, saw);
+  cloth.drapes.restore(state);
+  cloth.tick(4);
+  assert.deepEqual(p.mesh.geometry.attributes.position.array, pose);
+  assert.ok(!pick(0.1, 0) && pick(0, 0.058));
+});
+
 test('a real hole lets the next ray reach the duvet, undo restores the cover and its original pick coordinates', () => {
   const top = panel('cloth', 'bedding', 1),
     bottom = panel('cloth', 'duvet', 2, 0.85);

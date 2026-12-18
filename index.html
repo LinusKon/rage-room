@@ -76,6 +76,7 @@
         <p id="pause-msg" class="pause-msg" role="alert" hidden></p>
         <div class="pause-actions">
           <button id="resume" type="button" class="primary">Resume</button>
+          <button id="pause-fullscreen" type="button" data-fullscreen hidden>Enter fullscreen</button>
           <button id="undo" type="button" disabled title="Rewind the last action, up to 16">Undo</button>
           <button id="clear" type="button" title="Rebuild the room and return to the start">Restart</button>
           <button id="sound" type="button" aria-pressed="true">Sound on</button>
@@ -91,6 +92,8 @@
             <dd>Click or Space</dd>
             <dt>Pause</dt>
             <dd>Esc</dd>
+            <dt data-fullscreen hidden>Fullscreen (optional)</dt>
+            <dd data-fullscreen hidden>F while playing</dd>
           </dl>
           <dl data-input="touch">
             <dt>Move</dt>
@@ -105,12 +108,12 @@
           <p data-input="keys">
             Click to capture the mouse.<span id="tool-help" hidden>
               Hold Q and aim to choose a tool, or press 1–6. Hold click or Space to saw, drill or spray
-              paint.</span
+              paint. Hold the can still for drips.</span
             ><span id="cloth-help" hidden> Press E at the front door or hold E to pull fabric.</span>
           </p>
           <p data-input="touch">
             Aim with the dot.<span id="touch-tool-help" hidden>
-              Tap the tool icon to switch. Hold and drag to saw, drill or spray paint.</span
+              Tap the tool icon to switch. Hold to saw, drill or spray paint. Hold the can still for drips.</span
             >
           </p>
         </div>
@@ -196,14 +199,16 @@
           <dd>Hold E</dd>
           <dt>Pause</dt>
           <dd>Esc</dd>
+          <dt data-fullscreen hidden>Fullscreen (optional)</dt>
+          <dd data-fullscreen hidden>F while playing</dd>
         </dl>
         <p>
-          Hold Q, point to a tool and release. Hold click or Space to cut, drill or spray paint. Pause to undo
-          up to 16 actions.
+          Hold Q, point to a tool and release. Hold click or Space to cut, drill or spray paint.
+          Hold the can still for drips. Pause to undo up to 16 actions.
         </p>
         <p>
-          On a touchscreen, use the left stick to move. Tap the tool icon to switch. Tap to hit or hold and
-          drag to paint.
+          On a touchscreen, use the left stick to move. Tap the tool icon to switch. Tap to hit or hold to use
+          a continuous tool.
         </p>
         <p>
           <a href="./assets/licenses.txt" target="_blank" rel="noopener noreferrer"

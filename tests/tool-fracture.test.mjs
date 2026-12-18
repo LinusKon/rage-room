@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import * as T from 'three';
 import { fracturePiece } from '../src/physics/breakup.js';
 import { createStructure } from '../src/physics/structure.js';
+import { advanceContact } from '../src/physics/tool-contact.js';
 import { debris } from '../src/physics/debris.js';
 
 function part(profile, role, size, center = [0, 0.9, 0], kind = 'wood') {
@@ -81,6 +82,110 @@ async function game(t, ...pieces) {
   const body = (p) => chips.world.getRigidBody(p.handle);
   return { world, body, hit, advance, scene };
 }
+
+const tools = ['axe', 'mallet', 'pry', 'saw', 'drill'];
+
+test('each demolition tool can break every rigid stock and rewind it without releasing its neighbour', async (t) => {
+  const kinds = ['wood', 'metal', 'plastic', 'glass', 'ceramic', 'screen', 'paper', 'fabric'];
+  const parts = kinds.map((kind, i) => {
+    const p = part('prop', 'body', [0.38, 0.03, 0.22], [-2 + i * 0.56, 1, 0], kind);
+    p.id = i + 1;
+    return p;
+  });
+  const { world, hit, body } = await game(t, ...parts),
+    rest = world.snapshot();
+  for (const tool of tools)
+    for (const p of parts) {
+      const label = `${tool} on ${p.kind}`,
+        held = {};
+      const point = p.center.clone();
+      point.y = p.box.max.y;
+      const normal = new T.Vector3(0, 1, 0);
+      let stage = 0;
+      for (let tick = 0; tick < 45 && !p.loose; tick++) {
+        const contact = { piece: p.index, kind: p.kind, localPoint: point, localNormal: normal };
+        if (tool === 'saw' || tool === 'drill') advanceContact(held, contact, tool);
+        if (!contact.scoring) stage++;
+        const result = hit(p, tool, contact.pressure ?? 1, { ...contact, stage });
+        if (contact.scoring) assert.equal(result.broken, 0, label);
+      }
+      assert.ok(p.loose && world.count > 0, label);
+      if (tool === 'saw') {
+        assert.equal(p.shards.length, 2, label);
+        for (const s of p.shards) assert.ok(body(s).isDynamic(), label);
+        assert.ok(
+          Math.abs(p.shards.reduce((sum, s) => sum + solid(s.mesh.geometry), 0) - solid(p.mesh.geometry)) <
+            1e-6,
+          label,
+        );
+      }
+      assert.ok(
+        parts.every((q) => p === q || (!q.free && !q.loose)),
+        label,
+      );
+      world.restore(rest);
+      assert.ok(
+        !p.shards && !p.loose && body(p).isFixed() && body(p).isEnabled() && world.count === 0,
+        label,
+      );
+    }
+});
+
+test('a cut releases the mug handle with its cup, but removing just the handle leaves the vessel standing', async (t) => {
+  const cup = part('prop', 'mug', [0.1, 0.095, 0.1], [0, 0.9, 0], 'ceramic');
+  const handle = part('prop', 'mugHandle', [0.03, 0.068, 0.013], [0.065, 0.9, 0], 'ceramic');
+  cup.study = handle.study = 'coffee';
+  const { hit, world, body } = await game(t, cup, handle),
+    rest = world.snapshot();
+  hit(handle, 'pry', 1);
+  assert.ok(body(handle).isDynamic() && body(cup).isFixed() && !cup.loose);
+  world.restore(rest);
+  for (const tool of ['saw', 'drill', 'pry']) {
+    if (tool === 'saw' || tool === 'drill') {
+      hit(cup, tool, 2, { scoring: true });
+      assert.ok(body(handle).isFixed() && !cup.loose, tool);
+    }
+    hit(cup, tool, 5);
+    assert.ok(cup.loose && handle.loose && body(handle).isDynamic(), tool);
+    world.restore(rest);
+    assert.ok(!handle.loose && !cup.loose && body(handle).isFixed() && body(cup).isEnabled(), tool);
+  }
+});
+
+test('the drill bores a narrow through-hole; paint never cuts the stock', () => {
+  const p = part('prop', 'case', [0.5, 0.032, 0.34], [0, 0, 0], 'metal');
+  p.index = 3;
+  const point = new T.Vector3(0.026, 0.016, 0.022),
+    cast = new T.Raycaster(point.clone().setY(0.4), new T.Vector3(0, -1, 0));
+  assert.deepEqual(fracturePiece(p, { point, seed: 431, tool: 'spray' }, 4), []);
+  const [stock, core] = fracturePiece(p, { point, seed: 431, tool: 'drill' }, 4);
+  const mesh = new T.Mesh(stock);
+  assert.equal(cast.intersectObject(mesh).length, 0);
+  cast.ray.origin.x += 0.025;
+  assert.ok(cast.intersectObject(mesh).length);
+  assert.ok(Math.abs(solid(stock) + solid(core) - solid(p.mesh.geometry)) < 1e-6);
+});
+
+test('held motors restart on a different surface and keep cutting through successive joints', () => {
+  for (const tool of ['saw', 'drill']) {
+    const state = {},
+      completed = [];
+    const sample = (piece, shard, x = 0) => {
+      const h = { piece, shard, kind: 'metal', localPoint: new T.Vector3(x, 0, 0) };
+      advanceContact(state, h, tool);
+      if (!h.scoring) completed.push(h.piece);
+      return h;
+    };
+    sample(1, 0);
+    sample(1, 0);
+    sample(1, 0);
+    assert.equal(sample(1, 1).pressure, 1);
+    assert.equal(sample(1, 1, 0.26).pressure, 1);
+    assert.equal(sample(2, 0).pressure, 1);
+    for (let i = 0; i < 11; i++) sample(2, 0);
+    assert.deepEqual(completed, [2, 2]);
+  }
+});
 
 // The plug and the board must each close at every UV seam, including the
 // inside wall of the hole and any older cap split by a subsequent stroke.
@@ -279,6 +384,34 @@ test('a lever raises the floor before release, a bit keeps the surrounding board
   world.restore(rest);
   assert.ok(hit(p, 'mallet', 1).broken >= 2);
   assert.ok(p.shards.length >= 4);
+});
+
+test('a chain opens a line of real cells in a mounted pane, not a circular blow or a single bore', async (t) => {
+  const p = part('architecture', 'window', [0.63, 0.63, 0.006], [0, 1, 0], 'glass');
+  p.study = 'window';
+  p.cuts = [];
+  for (let y = -3; y <= 3; y++)
+    for (let x = -3; x <= 3; x++) {
+      p.cuts.push(new T.BoxGeometry(0.09, 0.09, 0.006).translate(x * 0.09, 1 + y * 0.09, 0));
+    }
+  const { hit, world, body } = await game(t, p),
+    rest = world.snapshot();
+  const point = new T.Vector3(0.01, 1.012, 0.003),
+    at = { point, localPoint: point, localNormal: new T.Vector3(0, 0, 1) };
+  const moving = () => p.shards.flatMap((q, i) => (body(q).isDynamic() ? [i] : []));
+  hit(p, 'drill', 5, at);
+  assert.deepEqual(moving(), [24]);
+  world.restore(rest);
+  for (const direction of [new T.Vector3(0, 1, 0), new T.Vector3(1, 0, 0)]) {
+    hit(p, 'saw', 3, { ...at, localKerf: direction, kerf: direction });
+    const row = moving();
+    assert.ok(row.length >= 5 && row.includes(24));
+    assert.ok(row.every((i) => (direction.x ? Math.floor(i / 7) === 3 : i % 7 === 3)));
+    world.restore(rest);
+    assert.ok(!p.shards && body(p).isFixed() && body(p).isEnabled());
+  }
+  hit(p, 'mallet', 1, at);
+  assert.ok(moving().length > 7);
 });
 
 test('drilling a mounted pane frees just the touched cell; a later pry selects a different cell and rewinds', async (t) => {

@@ -240,7 +240,7 @@ export function createDevices(parts) {
   function contact(hit) {
     const item = devices.get(hit.id),
       p = parts[hit.piece];
-    if (!item || hit.tool === 'saw' || hit.tool === 'pry' || hit.tool === 'drill') return;
+    if (!item || hit.scoring || hit.tool === 'spray') return;
     const { source, panel, batch } = item,
       { stage } = hit;
     if (item.study) {

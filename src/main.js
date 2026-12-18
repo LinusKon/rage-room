@@ -1,5 +1,5 @@
 import { createAudio } from './game/audio.js';
-import { createPause, enterFullscreen, lockPointer } from './game/pause.js';
+import { createPause, lockPointer } from './game/pause.js';
 
 const lobby = document.querySelector('#lobby');
 const game = document.querySelector('#game');
@@ -32,7 +32,6 @@ document.querySelector('#quick-play').onclick = async () => {
   // Browser permissions are tied to this click. Ask before the first await.
   const audio = createAudio(sound);
   audio.unlock();
-  enterFullscreen();
   lobby.hidden = true;
   game.hidden = false;
   document.body.classList.replace('in-lobby', 'in-game');

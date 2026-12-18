@@ -43,6 +43,10 @@ function game(parts) {
       wallFace: p.mesh.geometry.attributes.wallFace?.getX(contact.face.a),
     };
     if (tool === 'drill') h.cut = { radius: 0.019, angle: 0 };
+    if (tool === 'saw') {
+      h.cut = { radius: 0.147, angle: 0 };
+      h.localKerf = up;
+    }
     masonryContact(p, h, history);
     h.stage = 1 + history.filter((x) => x.masonry.index === h.masonry.index).length;
     const release = masonryRelease(p, h, parts);
@@ -64,6 +68,76 @@ function game(parts) {
 
 const front = new T.Vector3(0, 0, 1),
   up = new T.Vector3(0, 1, 0);
+
+test('paint adds no load to plaster, even between blows at the same spot', () => {
+  const p = part(1, 'wall', new T.BoxGeometry(0.7, 0.7, 0.024), 'wall');
+  const { strike } = game([p]);
+  const { h: first } = strike(p, p.center, front, 'axe');
+  const at = { piece: p.index, localPoint: first.localPoint, localNormal: front };
+  const paint = { ...at, tool: 'spray' };
+  masonryContact(p, paint, [first]);
+  assert.equal(paint.plaster, undefined);
+  assert.equal(paint.masonry, undefined);
+  assert.equal(masonryRelease(p, paint), undefined);
+  const next = { ...at, tool: 'axe' };
+  masonryContact(p, next, [first, paint]);
+  assert.equal(next.masonry.load, first.masonry.load + next.masonry.power);
+});
+
+test('five tools open real holes in plaster, screed and grout; a kerf follows the chain and rewinds', () => {
+  const tools = ['axe', 'mallet', 'pry', 'saw', 'drill'];
+  for (const [role, study] of [
+    ['wall', 'wall'],
+    ['roof', 'ceiling'],
+    ['screed', 'screed'],
+    ['grout', 'wall-tile'],
+  ]) {
+    const p = part(1, role, new T.BoxGeometry(0.7, 0.7, 0.024), study);
+    const { strike, rewind } = game([p]),
+      center = p.center;
+    for (const tool of tools) {
+      for (let i = 0; i < 6 && aim(p, center, front); i++) strike(p, center, front, tool);
+      assert.equal(aim(p, center, front), undefined, `${tool} on ${study}`);
+      if (tool === 'saw') {
+        assert.equal(aim(p, new T.Vector3(0, 0.084, 0), front), undefined);
+        assert.ok(aim(p, new T.Vector3(0.045, 0, 0), front));
+      }
+      if (tool === 'drill') assert.ok(aim(p, new T.Vector3(0, 0.042, 0), front));
+      rewind(0);
+      assert.ok(aim(p, center, front));
+    }
+  }
+});
+
+test('axe, fork and hammer leave distinct relief on both sides of a room corner', () => {
+  for (const side of [false, true]) {
+    const panel = part(
+      1,
+      'wall',
+      side ? new T.BoxGeometry(0.024, 0.6, 0.6) : new T.BoxGeometry(0.6, 0.6, 0.024),
+    );
+    const normal = side ? new T.Vector3(-1, 0, 0) : front;
+    const { strike, rewind } = game([panel]);
+    const depth = (x, y) => {
+      const at = side ? new T.Vector3(0, y, x) : new T.Vector3(x, y, 0);
+      return 0.012 - aim(panel, at, normal).point.dot(normal);
+    };
+    strike(panel, panel.center, normal, 'axe');
+    assert.ok(depth(-0.009, 0.045) > 0.001 && depth(0.035, 0) < 0.0001, 'tall narrow bite');
+    rewind(0);
+    strike(panel, panel.center, normal, 'pry');
+    assert.ok(depth(0.03, 0.035) > 0.001 && depth(0.03, -0.035) < 0.0001, 'flake widens above the fulcrum');
+    assert.ok(
+      depth(-0.01, -0.065) > 0.001 && depth(0.01, -0.065) > 0.001 && depth(0, -0.065) < 0.0001,
+      'two tine grooves',
+    );
+    rewind(0);
+    strike(panel, panel.center, normal, 'mallet');
+    assert.ok(depth(-0.035, 0) > 0.001 && depth(0.035, 0) > 0.001, 'broad crushed shoulders');
+    rewind(0);
+    assert.ok(depth(0, 0) < 0.0001);
+  }
+});
 
 test('lime peels across the join, opening both skins but neither a distant patch nor the parallel wall', () => {
   const panel = (i, x, z) => part(i, 'wall', new T.BoxGeometry(1, 1, 0.024).translate(x, 0, z));

@@ -81,7 +81,7 @@ canvas:focus-visible,
   white-space: nowrap;
 }
 
-/* Fullscreen game, reticle and pause menu. */
+/* Game viewport, reticle and pause menu. */
 body.in-game {
   overflow: hidden;
   overscroll-behavior: none;
@@ -289,16 +289,13 @@ body.in-game {
 }
 .pause-actions button {
   min-height: 46px;
-  padding: 0 16px;
+  padding: 0 8px;
   border: 1px solid #ffffff4a;
   border-radius: 23px;
   background: #ffffff12;
   font-size: 15px;
   font-weight: 550;
   letter-spacing: -0.01em;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
   transition: background-color 0.15s;
 }
 .pause-actions button:hover:not(:disabled) {
@@ -311,8 +308,11 @@ body.in-game {
   opacity: 0.42;
   cursor: default;
 }
-.pause-actions .primary {
+.pause-actions .primary,
+#pause-fullscreen {
   grid-column: 1/-1;
+}
+.pause-actions .primary {
   min-height: 52px;
   border-color: transparent;
   background: #fffffc;
@@ -326,7 +326,7 @@ body.in-game {
   color: #fffa;
 }
 .game:not([data-loaded]) :is(#undo, #clear),
-.game[data-state='failed'] :is(#resume, #undo, #clear) {
+.game[data-state='failed'] :is(#resume, #pause-fullscreen, #undo, #clear) {
   display: none;
 }
 .pause-keys {
@@ -391,7 +391,6 @@ body.in-game {
     font-size: 24px;
   }
   .pause-actions {
-    grid-template-columns: repeat(4, 1fr);
     margin-top: 12px;
   }
   .pause-actions .primary {
@@ -401,6 +400,16 @@ body.in-game {
   .pause-keys {
     margin-top: 12px;
     padding-top: 10px;
+  }
+}
+
+@media (max-height: 480px) and (min-width: 500px) {
+  .game[data-loaded] .pause-actions {
+    grid-template-columns: repeat(4, 1fr);
+  }
+  .pause-actions .primary:has(+ #pause-fullscreen:not([hidden])),
+  #pause-fullscreen {
+    grid-column: span 2;
   }
 }
 

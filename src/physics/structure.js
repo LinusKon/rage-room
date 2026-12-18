@@ -716,7 +716,16 @@ export function createStructure(scene, room, chips, audio, camera) {
     const precise = hit.tool === 'saw' || hit.tool === 'drill';
     const floor = p.role === 'tile' && p.kind === 'wood' && (hit.timber?.floor || precise) && !source.loose;
     const bowl = held && p.role === 'toilet';
-    if (hit.tool === 'pry' && !floor && !bowl && hit.masonryRadius === undefined) return 0;
+    if (
+      hit.tool === 'pry' &&
+      !floor &&
+      !bowl &&
+      !glazed(p) &&
+      p.role !== 'tile' &&
+      hit.masonryRadius === undefined &&
+      !hit.deviceCuts?.has(p)
+    )
+      return 0;
     if (limit < 2 || !g.attributes.outside || !g.attributes.partId) return 0;
     // Never show a partial pre-fracture: every volume must have a new owner.
     const intact = source === p && p.apartment;
@@ -743,7 +752,8 @@ export function createStructure(scene, room, chips, audio, camera) {
       if (prepared && (masonry || !live)) chunks = p.cuts;
       else {
         chunks = fracturePiece(source, hit, limit);
-        if (!chunks.length && prepared && !floor && hit.tool !== 'drill') chunks = p.cuts;
+        if (!chunks.length && tile) chunks = paneFragments(p, hit, limit);
+        if (!chunks.length && prepared && (!floor || precise)) chunks = p.cuts;
       }
     }
     if (!chunks?.length) return 0;
@@ -831,7 +841,7 @@ export function createStructure(scene, room, chips, audio, camera) {
     }
     p.shards = leaves;
     extra += chunks.length - 1;
-    if (intact && p.study && glazed(p) && !precise) waves.schedule(p, hit);
+    if (intact && p.study && glazed(p) && !precise && hit.tool !== 'pry') waves.schedule(p, hit);
     if (tile || floor) {
       p.loose = !held;
       room.refresh();
@@ -1110,11 +1120,18 @@ export function createStructure(scene, room, chips, audio, camera) {
       : (hit.localPoint ?? hit.point);
     const held = [];
     for (const leaf of p.shards)
-      if (!leaf.loose)
-        held.push({
-          leaf,
-          distance: leaf === target ? -1 : surfaceDistance(leaf.mesh.geometry, at, Infinity),
-        });
+      if (!leaf.loose) {
+        let distance = leaf === target ? -1 : surfaceDistance(leaf.mesh.geometry, at, Infinity);
+        if (hit.localKerf && !target?.loose && leaf !== target) {
+          // Follow the blade across the bowl instead of punching a round chip.
+          for (const d of [-0.12, -0.06, 0.06, 0.12])
+            distance = Math.min(
+              distance,
+              surfaceDistance(leaf.mesh.geometry, point.copy(at).addScaledVector(hit.localKerf, d), distance),
+            );
+        }
+        held.push({ leaf, distance });
+      }
     held.sort((a, b) => a.distance - b.distance);
     if (target?.loose) {
       kick(target, hit, rng, true);
@@ -1128,9 +1145,18 @@ export function createStructure(scene, room, chips, audio, camera) {
       gone = total - held.length;
     const heavy = hit.tool === 'mallet',
       end = gone >= Math.ceil(total * 0.4) || (heavy && gone > 0);
-    const count = end
-      ? held.length
-      : Math.min(held.length - 1, Math.ceil(total * (heavy ? 0.34 : gone ? 0.28 : 0.13)));
+    const fraction = heavy
+      ? 0.34
+      : hit.tool === 'saw'
+        ? 0.24
+        : hit.tool === 'drill'
+          ? 0.06
+          : hit.tool === 'pry'
+            ? 0.18
+            : gone
+              ? 0.28
+              : 0.13;
+    const count = end ? held.length : Math.min(held.length - 1, Math.ceil(total * fraction));
     for (let i = 0; i < count; i++) kick(held[i].leaf, hit, rng, false);
     hit.broken = count;
     hit.scatter = end ? 20 : gone ? 13 : 8;
@@ -1157,8 +1183,8 @@ export function createStructure(scene, room, chips, audio, camera) {
       heavy = tool === 'mallet',
       pry = tool === 'pry',
       saw = tool === 'saw',
-      drill = tool === 'drill',
-      precise = saw || drill;
+      drill = tool === 'drill';
+    const precise = saw || drill;
     const pane = p.apartment && glazed(p),
       tile = p.apartment && p.role === 'tile' && p.kind === 'ceramic';
     if (tool === 'spray') {
@@ -1166,17 +1192,12 @@ export function createStructure(scene, room, chips, audio, camera) {
       hit.effect = 'Paint applied';
       return;
     }
-    if (precise) {
-      // No sliding, releasing a latch or charging a joint on individual
-      // motor ticks. Only continuous contact on this piece completes a cut.
-      const ticks = motorThreshold(tool, p.kind),
-        skips = ticks === Infinity;
-      if (skips || !(hit.pressure >= ticks)) {
-        hit.broken = 0;
-        hit.scatter = skips ? 0 : saw ? 3 : 1;
-        hit.effect = skips ? 'Teeth skipped' : saw ? 'Kerf deepened' : 'Bore deepened';
-        return;
-      }
+    // A partial cut leaves swarf but cannot trip a mechanism or a circuit.
+    if (precise && !(hit.pressure >= motorThreshold(tool, p.kind))) {
+      hit.broken = 0;
+      hit.scatter = saw ? 3 : 1;
+      hit.effect = saw ? 'Kerf deepened' : 'Bore deepened';
+      return;
     }
     if (
       drill &&
@@ -1189,10 +1210,20 @@ export function createStructure(scene, room, chips, audio, camera) {
       p.study !== 'print' &&
       (p.role === 'desk' || p.role === 'worktop' || p.role === 'shelf' || p.role === 'board')
     ) {
-      hit.broken = Number(boreBoard(p, hit, rng));
-      hit.scatter = hit.broken ? 4 : 2;
-      hit.effect = hit.broken ? 'Drilled through' : 'Edge chipped';
-      return;
+      if (boreBoard(p, hit, rng)) {
+        hit.broken = 1;
+        hit.scatter = 4;
+        hit.effect = 'Drilled through';
+        return;
+      }
+      // An edge cannot surround a core. Let the next pass shear the ligament
+      // or free the fixing, even if the live cutting budget is exhausted.
+      if (hit.stage === 1) {
+        hit.broken = 0;
+        hit.scatter = 2;
+        hit.effect = 'Edge chipped';
+        return;
+      }
     }
     if (p.apartment && p.role === 'toilet' && !p.loose && p.cuts?.length >= 3) {
       breakBowl(p, hit, rng);
@@ -1206,12 +1237,26 @@ export function createStructure(scene, room, chips, audio, camera) {
     }
     if (tile && !p.loose) {
       hit.broken =
-        hit.stage > 1 || heavy || drill
+        hit.stage > 1 || heavy || precise || pry
           ? divide(p, hit, rng, Math.min(16, maxExtra + glazing - extra + 1))
           : 0;
+      if (!hit.broken && (precise || pry || hit.stage > 1)) {
+        // Even a tile too small to section can come off its adhesive.
+        kick(p, hit, rng, true);
+        hit.broken = 1;
+        room.refresh();
+      }
       hit.scatter = drill ? 2 : hit.broken ? 15 : 5;
       hit.reach = drill ? 0.036 : hit.broken ? 0.22 : 0.14;
-      hit.effect = hit.broken ? (drill ? 'Tile drilled through' : 'Tile shattered') : 'Glaze chipped';
+      hit.effect = !hit.broken
+        ? 'Glaze chipped'
+        : drill
+          ? 'Tile drilled through'
+          : saw
+            ? 'Tile sawn through'
+            : pry
+              ? 'Tile lifted'
+              : 'Tile shattered';
       return;
     }
     if (
@@ -1246,6 +1291,15 @@ export function createStructure(scene, room, chips, audio, camera) {
       }
       if (!released && stage >= 2) {
         released = divide(p, hit, rng, Math.min(4, maxExtra + glazing - extra + 1), stage === 2);
+      }
+      if (stage >= 3 && !released) {
+        const strip = p.shards?.[hit.shard ?? 0] ?? p;
+        if (!strip.loose) {
+          kick(strip, hit, rng, true);
+          released = 1;
+          p.loose = true;
+          room.refresh();
+        }
       }
       hit.broken = released;
       hit.scatter = drill ? 2 : released ? 17 : Math.min(9, 2 + stage * 2);
@@ -1464,7 +1518,7 @@ export function createStructure(scene, room, chips, audio, camera) {
         );
       } else if (
         budget &&
-        !pry &&
+        (!pry || (pane && direct)) &&
         item.id === p.id &&
         (!device || direct) &&
         (precise ? direct : !mechanism || hinged || item.role === 'drawer' || item.role === 'drawerBox') &&

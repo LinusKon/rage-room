@@ -468,13 +468,10 @@ function pickBreak(batch, p, hit) {
   }
   // A tool working at a single fixing cannot propagate failure across a
   // whole bay. Attached hardware still follows its carrier in release().
+  if (hit.deviceRelease) return new Set(hit.deviceRelease);
+  if (hit.deviceHeld) return out;
   if (!p.weave && (hit.tool === 'pry' || hit.tool === 'drill' || hit.tool === 'saw')) {
-    if (
-      profile === 'architecture' &&
-      p.role !== 'fixture' &&
-      p.role !== 'window' &&
-      (!p.partition || hit.tool === 'pry')
-    ) {
+    if (profile === 'architecture' && p.role !== 'fixture' && p.role !== 'window' && !p.partition) {
       hit.effect = hit.tool === 'pry' ? 'No loose edge' : 'Surface scored';
       return out;
     }
@@ -487,21 +484,23 @@ function pickBreak(batch, p, hit) {
           : 'Fastening drilled out';
     return out;
   }
-  if (hit.deviceRelease) return new Set(hit.deviceRelease);
-  if (hit.deviceHeld) return out;
   const local = botanyRelease(batch, p, hit) ?? washroomRelease(batch, p, hit);
   if (local) return local;
   if (p.weave) {
     hit.filling = p.weave === 'down' || p.weave === 'foam';
-    hit.effect = (
-      hit.filling
-        ? ['Fabric compressed', 'Cover split', 'Filling exposed', 'Stuffing torn out', 'Lining exposed']
-        : ['Fabric bunched', 'Threads pulled', 'Knit torn', 'Fabric ripped open', 'Frayed edges']
-    )[Math.min(stage, 5) - 1];
-    if (p.weave === 'pile')
+    if (hit.tool === 'saw') hit.effect = 'Weave slit';
+    else if (hit.tool === 'drill') hit.effect = 'Weave punctured';
+    else if (hit.tool === 'pry') hit.effect = 'Threads snagged';
+    else if (p.weave === 'pile')
       hit.effect = ['Pile raised', 'Rug torn open', 'Yarn pulled', 'Backing split', 'Frayed edges'][
         Math.min(stage, 5) - 1
       ];
+    else
+      hit.effect = (
+        hit.filling
+          ? ['Fabric compressed', 'Cover split', 'Filling exposed', 'Stuffing torn out', 'Lining exposed']
+          : ['Fabric bunched', 'Threads pulled', 'Knit torn', 'Fabric ripped open', 'Frayed edges']
+      )[Math.min(stage, 5) - 1];
     hit.scatter = 0;
   } else if (profile === 'sofa' && kind === 'fabric' && p.size.lengthSq() > 0.35 ** 2) {
     // A broad scanned cover is not one of the small detachable seam sections.
@@ -699,15 +698,6 @@ function pickBreak(batch, p, hit) {
       hit.effect = stage === 1 ? 'Fitting dented' : 'Seal leaking';
       hit.scatter = 1;
     } else {
-      // The basin and drain are fastened independently of the mixer.
-      take(
-        (q) =>
-          q.role === 'spout' ||
-          q.role === 'aerator' ||
-          q.role === 'lever' ||
-          q.role === 'tap' ||
-          (p.role === 'mixer' && (q.role === 'mixer' || q.role === 'valve')),
-      );
       out.add(p);
       hit.effect = 'Fitting torn off';
     }

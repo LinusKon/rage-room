@@ -39,16 +39,6 @@ export function fastenWashroom(batch) {
       if (insert && grate) insert.contents.push(grate);
       break;
     }
-    case 'tap': // Kitchen mixer shares the object, not the rolled steel rim.
-    case 'sink': {
-      const waste = batch.find((p) => p.study === 'sink' && p.role === 'waste');
-      if (!waste) break;
-      for (const p of batch) {
-        if (p.role === 'basin') p.contents.push(waste);
-        if (p.role === 'strainer' || p.role === 'drain') waste.contents.push(p);
-      }
-      break;
-    }
     case 'shampoo':
     case 'dispenser':
     case undefined:

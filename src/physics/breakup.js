@@ -55,9 +55,9 @@ function distances(position, { origin, n, u, v, warp, rate, phase, offset, bore 
     let h = x * n.x + y * n.y + z * n.z;
     if (bore) {
       const { a, b, scale, radius } = bore;
-      h =
-        Math.hypot((x * u.x + y * u.y + z * u.z) * scale[a], (x * v.x + y * v.y + z * v.z) * scale[b]) -
-        radius;
+      const s = (x * u.x + y * u.y + z * u.z) * scale[a],
+        t = (x * v.x + y * v.y + z * v.z) * scale[b];
+      h = Math.hypot(s, t) - radius;
     } else if (offset) h -= offset(x * u.x + y * u.y + z * u.z, x * v.x + y * v.y + z * v.z, warp);
     else if (warp) {
       const s = rate * (x * u.x + y * u.y + z * u.z),
@@ -391,9 +391,9 @@ export function fracturePiece(p, hit, limit) {
   )
     return [];
   const kind = p.kind === 'unknown' ? hit.kind : p.kind;
+  const precise = hit.tool === 'saw' || hit.tool === 'drill';
   if (
-    kind === 'metal' ||
-    kind === 'paper' ||
+    ((kind === 'metal' || kind === 'paper') && !precise) ||
     (hit.tool === 'pry' && !hit.timber?.floor) ||
     hit.tool === 'spray'
   )
@@ -408,7 +408,6 @@ export function fracturePiece(p, hit, limit) {
     { g: geometry, volume: 1, box: geometry.boundingBox ?? new T.Box3().setFromBufferAttribute(position) },
   ];
   const heavy = hit.tool === 'mallet';
-  const precise = hit.tool === 'saw' || hit.tool === 'drill';
   const cuts =
     !precise &&
     p.apartment &&

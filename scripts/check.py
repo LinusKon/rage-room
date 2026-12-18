@@ -99,6 +99,7 @@ def exercise_room(page, screenshot=None):
     state = page.evaluate('window.__rage()')
     require(state['state'] == 'running' and state['mode'] == 'walk' and state['parts'] == 3206,
             'The full apartment did not start')
+    require(not page.evaluate('!!document.fullscreenElement'), 'Starting the game forced fullscreen')
     require(page.title() == TITLE and page.locator('#world-name').text_content() == TITLE, 'Wrong room title')
     if screenshot:
         page.screenshot(path=screenshot / 'apartment.jpg')
@@ -133,10 +134,14 @@ def exercise_room(page, screenshot=None):
             break
     require(aim, 'Apartment: no target within reach')
     require(math.dist(state['feet'], page.evaluate('__rage().feet')) > .02, 'Apartment: cannot walk')
+    # With pointer lock, moving alone aims and a click is already a strike.
     page.mouse.move(640, 400)
-    page.mouse.down()
+    drag = not page.evaluate('!!document.pointerLockElement') and math.hypot(*aim) > .015
+    if drag:
+        page.mouse.down()
     page.mouse.move(640 + round(aim[0] / .003), 400 + round(aim[1] / .003))
-    page.mouse.up()
+    if drag:
+        page.mouse.up()
     page.keyboard.press('Space')
     for _ in range(7):
         page.clock.fast_forward(100)
@@ -150,8 +155,25 @@ def exercise_room(page, screenshot=None):
             'Apartment: undo did not restore initial damage')
     page.locator('#resume').click()
     page.locator('#game[data-state="running"]').wait_for()
-    print(f'{TITLE}: {state["parts"]} parts, walk, hit, undo, resume OK', flush=True)
+    require(not page.evaluate('!!document.fullscreenElement'), 'Resuming the game forced fullscreen')
+    print(f'{TITLE}: {state["parts"]} parts, windowed start, walk, hit, undo, windowed resume OK', flush=True)
     return state['parts']
+
+
+def check_spray(page):
+    # The previous undo leaves the crosshair on a reachable, intact surface.
+    before = page.evaluate('__rage()')
+    page.keyboard.press('6')
+    page.keyboard.down('Space')
+    for _ in range(30):
+        page.clock.fast_forward(100)
+    page.keyboard.up('Space')
+    painted = page.evaluate('__rage()')
+    hits = painted['hits']
+    require(len(hits) == 1 and hits[0]['tool'] == 'spray' and hits[0].get('samples', 0) > 1
+            and not hits[0]['broken'] and painted['loose'] == before['loose']
+            and painted['undo'] == before['undo'] + 1 and not painted['held'],
+            'Holding the spray can must paint without damaging the surface')
 
 
 def smoke(root, screenshot):
@@ -238,6 +260,7 @@ def smoke(root, screenshot):
                 # Keep real clicks and wait for the compositor's stability check.
                 page.set_default_timeout(120_000)
             exercise_room(page, screenshot)
+            check_spray(page)
             renderer = page.evaluate('''() => {
                 const gl = document.querySelector('figure canvas').getContext('webgl2');
                 const info = gl.getExtension('WEBGL_debug_renderer_info');
