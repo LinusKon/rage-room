@@ -1,5 +1,6 @@
 import * as T from 'three';
 import { isAssembly } from '../physics/joints.js';
+import { surfaceBounds } from '../render/surface-bounds.js';
 import { trianglePages } from '../render/triangle-pages.js';
 
 const names = {
@@ -18,8 +19,28 @@ const width = 1600,
 const inside = (x, y) => x >= 0 && x < width && y >= 0 && y < height;
 const clamp = T.MathUtils.clamp;
 
+// Clip [0, Infinity] against the three slabs. Strict comparisons leave a
+// parallel ray on a face (0 * Infinity) unconstrained on that side.
+function boxEntry({ min, max }, origin, ix, iy, iz) {
+  let near = 0,
+    far = Infinity;
+  const x0 = ((ix >= 0 ? min : max).x - origin.x) * ix,
+    x1 = ((ix >= 0 ? max : min).x - origin.x) * ix;
+  if (x1 < 0) return -1;
+  if (x0 > near) near = x0;
+  if (x1 < far) far = x1;
+  const y0 = ((iy >= 0 ? min : max).y - origin.y) * iy,
+    y1 = ((iy >= 0 ? max : min).y - origin.y) * iy;
+  if (y0 > far || y1 < near) return -1;
+  if (y0 > near) near = y0;
+  if (y1 < far) far = y1;
+  const z0 = ((iz >= 0 ? min : max).z - origin.z) * iz,
+    z1 = ((iz >= 0 ? max : min).z - origin.z) * iz;
+  if (z0 > far || z1 < near) return -1;
+  return z0 > near ? z0 : near;
+}
+
 export function nearestSurface(ray) {
-  const identity = new T.Matrix4();
   const candidates = [],
     pool = [],
     hits = [],
@@ -30,14 +51,19 @@ export function nearestSurface(ray) {
     // Bounds only order the work. A cut-out, gap or fold can still let
     // the ray through, so stop only behind a real triangle intersection.
     candidates.length = 0;
+    const { origin, direction } = ray.ray,
+      ix = 1 / direction.x,
+      iy = 1 / direction.y,
+      iz = 1 / direction.z;
     for (const mesh of meshes) {
       const box = mesh.geometry.boundingBox;
       let distance = 0;
       if (box) {
-        const b = mesh.matrixWorld.equals(identity) ? box : bounds.copy(box).applyMatrix4(mesh.matrixWorld);
-        if (!b.containsPoint(ray.ray.origin)) {
-          if (!ray.ray.intersectBox(b, entry)) continue;
-          distance = entry.distanceTo(ray.ray.origin);
+        const t = boxEntry(surfaceBounds(box, mesh.matrixWorld, bounds), origin, ix, iy, iz);
+        if (t < 0) continue;
+        if (t > 0) {
+          // Keep Three's world-space rounding for far and equal-distance hits.
+          distance = ray.ray.at(t, entry).distanceTo(origin);
           if (distance > ray.far) continue;
         }
       }

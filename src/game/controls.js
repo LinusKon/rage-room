@@ -55,6 +55,7 @@ export function controls({
   change,
   move,
   footstep,
+  nextTrack,
   live = () => true,
   continuous = () => false,
   release = () => {},
@@ -620,7 +621,12 @@ export function controls({
       halt();
       return;
     }
-    if (e.code === 'KeyE' && (landing || grab)) {
+    if (e.code === 'KeyR' && nextTrack) {
+      if (e.shiftKey || e.repeat || e.defaultPrevented || e.isComposing || document.hidden) return;
+      e.preventDefault();
+      nextTrack();
+      unlock();
+    } else if (e.code === 'KeyE' && (landing || grab)) {
       e.preventDefault();
       if (!e.repeat) {
         unlock();

@@ -688,6 +688,15 @@ body:has(dialog[open]) {
 }
 .apartment #menu-sound[aria-pressed='false'] {
   color: #ffc4d8;
+  width: auto;
+  border-radius: 99px;
+  gap: 8px;
+  padding-inline: 15px;
+  font-size: 14px;
+  font-weight: 550;
+}
+.apartment #menu-sound[aria-pressed='false']::before {
+  content: attr(title);
 }
 .apartment .title-block {
   isolation: isolate;

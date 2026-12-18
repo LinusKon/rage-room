@@ -1,4 +1,5 @@
 import { Box3, Frustum, Matrix4, Vector3 } from 'three';
+import { isIdentity, maxProjection, surfaceBounds } from './surface-bounds.js';
 import { trianglePages } from './triangle-pages.js';
 
 // The skyline is one indexed mesh per finish, in street order. Keep the
@@ -50,8 +51,7 @@ function streets(mesh) {
 // the complete scene. Never remove the original meshes from picking.
 export function apartmentSight(parts, model, scenery) {
   const frustum = new Frustum(),
-    clip = new Matrix4(),
-    identity = new Matrix4();
+    clip = new Matrix4();
   const hidden = [],
     outside = [],
     fixed = [...scenery],
@@ -124,10 +124,16 @@ export function apartmentSight(parts, model, scenery) {
   const spans = [],
     bounds = new Box3(),
     eye = new Vector3();
+  function inView({ min, max }) {
+    for (const { normal, constant } of frustum.planes) {
+      if (maxProjection(min, max, normal.x, normal.y, normal.z, constant) < 0) return false;
+    }
+    return true;
+  }
   // Slopes from the eye through all eight corners of each reveal. Use
   // both depths, so even an oblique view along a jamb remains conservative.
   function streetVisible(box) {
-    if (!frustum.intersectsBox(box)) return false;
+    if (!inView(box)) return false;
     const { min, max } = box;
     for (const p of portals) {
       const far = p.side > 0 ? max.x - eye.x : eye.x - min.x;
@@ -192,8 +198,8 @@ export function apartmentSight(parts, model, scenery) {
         !(w.upper.visible || w.upper.userData.batch) ||
         w.lower.geometry !== w.first ||
         w.upper.geometry !== w.second ||
-        !w.lower.matrix.equals(identity) ||
-        !w.upper.matrix.equals(identity)
+        !isIdentity(w.lower.matrix) ||
+        !isIdentity(w.upper.matrix)
       )
         continue;
       const prev = spans.at(-1);
@@ -229,7 +235,7 @@ export function apartmentSight(parts, model, scenery) {
     ) {
       portals.length = 0;
       for (const p of openings) {
-        if (!frustum.intersectsBox(p.box) || occluded(p.box)) continue;
+        if (!inView(p.box) || occluded(p.box)) continue;
         const { min, max } = p.box;
         p.near = p.side > 0 ? min.x - eye.x : eye.x - max.x;
         const far = p.side > 0 ? max.x - eye.x : eye.x - min.x;
@@ -247,10 +253,11 @@ export function apartmentSight(parts, model, scenery) {
   }
   function cullSurfaces(keepCasters) {
     for (const mesh of fixed) {
-      if (!mesh.visible || (keepCasters && mesh.castShadow) || !mesh.geometry.boundingBox) continue;
-      bounds.copy(mesh.geometry.boundingBox);
-      if (!mesh.matrix.equals(identity)) bounds.applyMatrix4(mesh.matrix);
-      if (!frustum.intersectsBox(bounds) || occluded(bounds)) hide(mesh);
+      if (!mesh.visible || (keepCasters && mesh.castShadow)) continue;
+      const box = mesh.geometry.boundingBox;
+      if (!box) continue;
+      const b = surfaceBounds(box, mesh.matrix, bounds);
+      if (!inView(b) || occluded(b)) hide(mesh);
     }
   }
   function restore() {
