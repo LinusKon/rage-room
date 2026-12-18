@@ -305,9 +305,10 @@ def smoke(root, packed_parts, screenshot):
             policy = page.locator('meta[http-equiv="Content-Security-Policy"]').get_attribute('content')
             connections = [d.split() for d in policy.split(';') if d.strip().startswith('connect-src')]
             require(connections == [['connect-src', "'self'", 'blob:', 'data:']], 'External connections enabled')
-            expected = {'og:url': SITE, 'og:image': SITE + 'share.jpg', 'twitter:card': 'summary_large_image',
-                        'og:image:width': '1200', 'og:image:height': '630', 'og:image:type': 'image/jpeg',
-                        'twitter:image': SITE + 'share.jpg', 'twitter:title': TITLE, 'og:title': TITLE}
+            preview = SITE + 'share.jpg?v=glass'
+            expected = {'og:url': SITE, 'og:image': preview, 'twitter:card': 'summary_large_image',
+                        'og:image:width': '1920', 'og:image:height': '1080', 'og:image:type': 'image/jpeg',
+                        'twitter:image': preview, 'twitter:title': TITLE, 'og:title': TITLE}
             for key, value in expected.items():
                 attr = 'property' if key.startswith('og:') else 'name'
                 require(page.locator(f'meta[{attr}="{key}"]').get_attribute('content') == value, f'Bad card: {key}')
@@ -317,9 +318,11 @@ def smoke(root, packed_parts, screenshot):
                     'Missing or inconsistent preview description')
             require(page.evaluate('''async () => {
                 const card = new Image(), icon = new Image();
-                card.src = './share.jpg'; icon.src = document.querySelector('link[rel=icon]').href;
+                const image = new URL(document.querySelector('meta[property="og:image"]').content);
+                card.src = image.pathname + image.search;
+                icon.src = document.querySelector('link[rel=icon]').href;
                 await Promise.all([card.decode(), icon.decode()]);
-                return card.naturalWidth === 1200 && card.naturalHeight === 630 &&
+                return card.naturalWidth === 1920 && card.naturalHeight === 1080 &&
                     icon.naturalWidth >= 32 && icon.naturalWidth === icon.naturalHeight;
             }'''), 'Invalid preview or favicon dimensions')
             for href in page.locator('a[href]').evaluate_all('links => links.map(a => a.href)'):

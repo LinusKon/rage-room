@@ -1,6 +1,6 @@
 # Rage Room
 
-[![Rage Room in shattered red and cream lettering beside a turquoise vase breaking over a wooden floor.](public/share.jpg)](https://linuskon.github.io/rage-room/)
+[![Play Rage Room. Glass letters divide a spray-painted living room on the left from flying bricks and debris on the right.](public/share.jpg)](https://linuskon.github.io/rage-room/)
 
 **[Play Rage Room](https://linuskon.github.io/rage-room/)** · [Controls](#controls) · [Run locally](#run-locally) · [Credits](public/assets/licenses.txt)
 
