@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { setImmediate as flush } from 'node:timers/promises';
 import { getEventListeners } from 'node:events';
 import { readyWithin, roomAsset } from '../src/game/apartment-load.js';
-import { apartmentImages, watchGraphics } from '../src/game/apartment-images.js';
+import { apartmentImages, linkPrograms, watchGraphics } from '../src/game/apartment-images.js';
 
 function clock(t) {
   const page = new EventTarget();
@@ -138,8 +138,29 @@ test('an unavailable GPU at startup cannot trap the loading screen', async (t) =
   await assert.rejects(start, /did not recover/);
 });
 
-test('decoded textures have a bounded lifetime and can be uploaded again offline', async (t) => {
-  clock(t);
+test('a slow shader can finish but polling an unresponsive one cannot keep the room loading', async (t) => {
+  const advance = clock(t);
+  const shader = { isReady: () => true, getUniforms: () => advance(70_000) };
+  const renderer = {
+    domElement: new EventTarget(), getContext: () => ({ isContextLost: () => false }),
+    info: { programs: [shader] },
+  };
+  const launch = () => watchGraphics(renderer, null, async (signal, restoring, progress) => {
+    await linkPrograms(renderer, signal, progress);
+    advance(70_000);
+    signal.throwIfAborted();
+  });
+  await launch();
+  shader.isReady = () => false;
+  const stalled = launch();
+  advance(65_000);
+  await flush();
+  advance(55_001);
+  await assert.rejects(stalled, /Graphics setup timed out/);
+});
+
+test('slow texture uploads remain bounded and can finish again offline', async (t) => {
+  const advance = clock(t);
   const textures = new Map(Array.from({ length: 17 }, (_, i) => [i, 'srgb']));
   const images = apartmentImages(textures, (n) => n);
   await images.fetch(async (n) => new Blob([String(n)]));
@@ -151,7 +172,14 @@ test('decoded textures have a bounded lifetime and can be uploaded again offline
   t.after(() => { delete globalThis.createImageBitmap; });
   for (let pass = 0; pass < 2; pass++) {
     const uploaded = new Set();
-    await images.upload({ initTexture(map) { uploaded.add(map.image.id); } }, new AbortController().signal);
+    const renderer = {
+      domElement: new EventTarget(), getContext: () => ({ isContextLost: () => false }),
+      initTexture(map) {
+        advance(20_000);
+        uploaded.add(map.image.id);
+      },
+    };
+    await watchGraphics(renderer, null, (signal, restoring, progress) => images.upload(renderer, signal, progress));
     assert.deepEqual(uploaded, new Set(textures.keys()));
     assert.equal(live, 0);
     assert.ok([...textures.values()].every((map) => map.image === null));
