@@ -514,6 +514,7 @@ export async function play(data, { qa, audio, pause }) {
       can,
       applySpray: (choice) => can.select(choice, poseTime),
       enabled: running,
+      trackMovement: input.trackMovement,
       openChange(open) {
         if (open) {
           hideTitle();

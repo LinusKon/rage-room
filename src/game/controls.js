@@ -363,9 +363,16 @@ export function controls({
     camera.updateMatrixWorld();
     change();
   }
+  // The wheel captures keydown, but keyup always reaches the window. Record
+  // both edges without moving, stealing focus or rearming a cancelled hold.
+  function trackMovement(e) {
+    if (!movement.has(e.code)) return false;
+    if (!e.repeat) keys.add(e.code);
+    return true;
+  }
   function halt(keepMovement = false) {
-    // Key-up still reaches us during a held wheel; pause and blur clear everything.
     if (keepMovement !== true) keys.clear();
+    else for (const code of keys) if (code.startsWith('Arrow')) keys.delete(code);
     cancelLock?.();
     releasePress();
     releaseStick();
@@ -384,7 +391,7 @@ export function controls({
       if (blocked(x, z)) return false;
       grounded();
       pos.set(x, start.y + floor(x, z), z);
-      halt();
+      halt(true);
       return true;
     }
     // Undo may restore a cabinet around the player. Keep the nearest valid point and the viewing direction.
@@ -640,11 +647,10 @@ export function controls({
         if (e.code === 'Space') jump();
         else fire('Enter');
       }
-    } else if (movement.has(e.code)) {
+    } else if (trackMovement(e)) {
       e.preventDefault();
-      if (e.repeat) return; // A held key cannot restart motion after blur, pause or a shortcut.
+      if (e.repeat) return;
       unlock();
-      keys.add(e.code);
       canvas.focus({ preventScroll: true });
     } else if (e.code === 'Escape') halt();
   });
@@ -667,6 +673,7 @@ export function controls({
     reset,
     unstick,
     halt,
+    trackMovement,
     impact,
     gait,
     feet,
