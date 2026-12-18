@@ -16,6 +16,38 @@ const panel = (index, x0, x1, z) => ({
   box: new Box3(new Vector3(x0, 0, z - 0.1), new Vector3(x1, 3, z)),
 });
 
+// Read the actual queued uploads, including directory bytes, at their GPU coordinates.
+function surface(attach = () => {}) {
+  const pages = [];
+  let map, version;
+  const paint = createSpray(attach, (x, y, layer, size, data) => {
+    const { width, height, depth } = map.image;
+    assert.ok(x + size <= width && y + size <= height && layer < depth);
+    pages[((layer * height + y) * width) / (size * size) + x / size] = data;
+  });
+  function flush() {
+    if (map !== paint.ink.value) {
+      map = paint.ink.value;
+      pages.length = 0;
+      version = 0;
+    }
+    if (map.version !== version) {
+      map.onUpdate();
+      version = map.version;
+    }
+    return pages;
+  }
+  function inkAt(x, y, key = 0, col = x >> 6, row = y >> 6) {
+    const table = flush()[key >> 8];
+    const at = 4 * ((key & 255) * 16 + row * 4 + col);
+    const index = new DataView(table.buffer).getUint32(at, true);
+    if (!index) return new Uint8Array(4);
+    const offset = ((y - row * 64) * 65 + x - col * 64) * 4;
+    return pages[index - 1].slice(offset, offset + 4);
+  }
+  return { paint, flush, inkAt };
+}
+
 test('point-blank spray lands at the actual hit without moving off the nozzle or rebounding on a miss', () => {
   const can = handTools(new Map())('spray');
   can.root.position.set(0.15, -0.13, -0.52);
@@ -36,49 +68,50 @@ test('point-blank spray lands at the actual hit without moving off the nozzle or
 
 test('a fast pass crosses adjacent panels without marking the opposite face or skipping a tile boundary', () => {
   const refs = [],
-    paint = createSpray((s) => refs.push(s));
+    { paint, flush, inkAt } = surface((s) => refs.push(s));
   const panels = [panel(1, -1, 0, 0), panel(2, 0, 1, 0), panel(3, -1, 1, 0.08)];
   const start = spraySample(front(-0.19, 0.75), 1),
     end = spraySample(front(0.19, 0.75), 1, start);
   paint.raster(start, panels);
-  paint.ink.value.clearLayerUpdates();
+  flush();
   paint.raster(end, panels);
-  assert.deepEqual([...paint.ink.value.layerUpdates], [0, 1]);
   assert.deepEqual(
     refs.map((r) => r.piece),
     [1, 2],
   );
-  const coverage = paint.ink.value.image.data;
-  for (let x = -30; x < 30; x++)
-    assert.ok(coverage[(120 * 256 + 256 + x + (x < 0 ? 0 : 256 * 255)) * 4 + 3] > 0);
-  const initial = coverage.slice();
+  for (let x = -30; x < 30; x++) assert.ok(inkAt(x & 255, 120, refs[Number(x >= 0)].index)[3] > 0);
+  const initial = flush().map((page) => page.slice());
   paint.raster(spraySample(front(0.19, 0.75), 1), panels);
-  assert.notDeepEqual(coverage, initial);
+  assert.notDeepEqual(flush(), initial);
   paint.clear();
-  assert.ok(coverage.every((v) => !v));
+  assert.equal(flush().length, 0);
   paint.raster(start, panels);
   paint.raster(end, panels);
-  assert.deepEqual(coverage, initial);
+  assert.deepEqual(flush(), initial);
 });
 
 test('a slow sweep covers more than a flick; only sustained flow runs below the spray fan', () => {
   function sweep(dt) {
-    const paint = createSpray(() => {}),
+    const { paint, inkAt } = surface(),
       s = spraySample(front(0.4, 0.75), 1);
     paint.raster(spraySample(front(0.74, 0.75), 1, s, dt), []);
-    return paint.ink.value.image.data[(120 * 256 + 90) * 4 + 3];
+    return inkAt(90, 120)[3];
   }
   assert.ok(sweep(0.1) > 3 * sweep(0.02));
   const held = { stroke: { paint: [] } },
     s = spraySample(front(0.52, 0.75), 1);
   for (let i = 0; i < 12; i++) deposit(s, i ? s : null, held, 1 / 60);
-  const paint = createSpray(() => {}),
-    data = paint.ink.value.image.data;
+  const { paint, inkAt } = surface();
+  function below(limit, threshold) {
+    for (let y = 0; y < limit; y++)
+      for (let x = 0; x < 256; x++) if (inkAt(x, y)[3] > threshold) return true;
+    return false;
+  }
   for (const stamp of held.stroke.paint) paint.raster(stamp, []);
-  assert.ok(!data.subarray(0, 107 * 256 * 4).some(Boolean));
+  assert.ok(!below(107, 0));
   for (let i = 0; i < 120; i++) deposit(s, s, held, 1 / 60);
   for (const stamp of held.stroke.paint) if (stamp.run) paint.raster(stamp, []);
-  assert.ok(data.subarray(0, 103 * 256 * 4).some((v) => v > 80));
+  assert.ok(below(103, 80));
   const end = held.stroke.paint.length;
   for (let i = 0; i < 60; i++) deposit(s, s, held, 1 / 60);
   assert.equal(held.stroke.paint.length, end);
@@ -129,15 +162,15 @@ test('cloth follows its original yarn; changing material in one pass does not dr
 
 test('a painted face survives a split and rewind without copying the coat to the raw cut or another part', () => {
   const refs = [],
-    paint = createSpray((r) => refs.push(r));
+    { paint, flush } = surface((r) => refs.push(r));
   const hit = { ...front(0.19, 0.62), role: 'desk', id: 7, piece: 11 };
   const first = spraySample(hit, 1);
   paint.raster(first, []);
-  const initial = paint.ink.value.image.data.slice();
+  const initial = flush()[0].slice();
   assert.ok(initial.some(Boolean));
   paint.raster(spraySample({ ...hit, shard: 2 }, 1), []);
   assert.equal(refs.length, 1);
-  assert.ok(paint.ink.value.image.data.some((v, i) => v > initial[i]));
+  assert.ok(flush()[0].some((v, i) => v > initial[i]));
   paint.raster(spraySample({ ...hit, shard: 2, cutFace: true }, 1), []);
   paint.raster(spraySample({ ...hit, piece: 12 }, 1), []);
   assert.deepEqual(
@@ -150,33 +183,88 @@ test('a painted face survives a split and rewind without copying the coat to the
   );
   paint.clear();
   paint.raster(first, []);
-  assert.deepEqual(paint.ink.value.image.data, initial);
+  assert.deepEqual(flush(), [initial]);
 });
 
-const inkAt = (paint, x, y) => paint.ink.value.image.data.slice((256 * y + x) * 4, (256 * y + x + 1) * 4);
 const setting = (color, cap = 'Classic') => ({
   color: colors.findIndex((c) => c.name === color),
   cap: caps.findIndex((c) => c.name === cap),
 });
 
+test('sparse wall directories survive growth, overlapping edge blends, context loss and restart', () => {
+  const refs = [],
+    { paint, flush, inkAt } = surface((hit) => refs.push(hit.index));
+  const wall = [panel(1, 0, 1, 0)],
+    corner = front(0.403125, 0.403125);
+  const first = spraySample(corner, 1, null, 0.08, setting('Royal Blue'));
+  paint.raster(first, wall);
+  const blue = inkAt(64, 64);
+  assert.ok(blue[2] > 0);
+  for (let z = 1; z <= 256; z++) {
+    const hit = spraySample(front(0.603125, 0.603125, z), 1, null, 1, setting('White', 'Needle'));
+    paint.raster(hit, [panel(z + 1, 0, 1, z)]);
+  }
+  assert.equal(refs.length, 257);
+  assert.ok(paint.bytes < 5 * 1024 * 1024);
+  assert.deepEqual(inkAt(64, 64), blue);
+  assert.deepEqual([...inkAt(96, 96, refs[256])], [255, 255, 255, 255]);
+  paint.raster(spraySample(corner, 1, null, 0.05, setting('Red')), wall);
+  flush().length = 0;
+  paint.restore();
+  const blend = inkAt(64, 64);
+  assert.ok(blend[0] > blue[0] && blend[2] < blue[2]);
+  for (const [x, y] of [[0, 0], [0, 1], [1, 0]]) assert.deepEqual(inkAt(64, 64, refs[0], x, y), blend);
+  assert.deepEqual([...inkAt(96, 96, refs[256])], [255, 255, 255, 255]);
+  const high = paint.ink.value;
+  let released = false;
+  high.addEventListener('dispose', () => {
+    released = true;
+  });
+  paint.clear();
+  assert.ok(released);
+  assert.equal(paint.bytes, 0);
+  assert.equal(paint.layers, 0);
+  assert.equal(paint.ink.value.image.depth, 1);
+  paint.raster(first, wall);
+  assert.deepEqual(inkAt(64, 64), blue);
+  assert.deepEqual([...inkAt(96, 96)], [0, 0, 0, 0]);
+});
+
+test('more than 256 packed layers keep their first and last small charts addressable', () => {
+  const { paint, flush } = surface();
+  const color = setting('White', 'Needle');
+  for (let piece = 1; piece <= 4097; piece++) {
+    const hit = { ...front(0.196875, 0.196875), role: 'desk', piece, id: 1 };
+    paint.raster(spraySample(hit, 1, null, 1, color), []);
+  }
+  const pages = flush(),
+    offset = (32 * 65 + 32) * 4;
+  assert.ok(paint.ink.value.image.depth <= 256);
+  for (const index of [0, 4095, 4096])
+    assert.deepEqual([...pages[index].slice(offset, offset + 4)], [255, 255, 255, 255]);
+  paint.clear();
+  assert.equal(paint.ink.value.image.width, 260);
+  assert.equal(paint.ink.value.image.depth, 1);
+});
+
 test('overpainting mixes pigments locally; black covers, white restores contrast and replay recovers the first color', () => {
-  const paint = createSpray(() => {}),
+  const { paint, inkAt } = surface(),
     hit = front(0.503125, 0.753125);
   const blue = spraySample(hit, 1, null, 0.6, setting('Royal Blue'));
   paint.raster(blue, []);
-  const initial = inkAt(paint, 80, 120);
+  const initial = inkAt(80, 120);
   assert.ok(initial[2] > 230 && initial[0] < 20 && initial[3] > 245);
   const red = spraySample(hit, 1, null, 0.05, setting('Red'));
   paint.raster(red, []);
-  const blend = inkAt(paint, 80, 120);
+  const blend = inkAt(80, 120);
   assert.ok(blend[0] > 60 && blend[2] > 80 && blend[2] < initial[2] && blend[3] >= initial[3]);
   paint.raster(spraySample(hit, 1, null, 1, setting('Black')), []);
-  assert.deepEqual([...inkAt(paint, 80, 120)], [0, 0, 0, 255]);
+  assert.deepEqual([...inkAt(80, 120)], [0, 0, 0, 255]);
   paint.raster(spraySample(hit, 1, null, 1, setting('White')), []);
-  assert.deepEqual([...inkAt(paint, 80, 120)], [255, 255, 255, 255]);
+  assert.deepEqual([...inkAt(80, 120)], [255, 255, 255, 255]);
   paint.clear();
   paint.raster(blue, []);
-  assert.deepEqual(inkAt(paint, 80, 120), initial);
+  assert.deepEqual(inkAt(80, 120), initial);
 });
 
 test('a needle line stays continuous; cap widths increase through Fat Boy on the surface and at the nozzle', () => {
@@ -185,13 +273,13 @@ test('a needle line stays continuous; cap widths increase through Fat Boy on the
   let prior = 0;
   for (const [cap, profile] of caps.entries()) {
     const selection = { ...setting('Chartreuse'), cap };
-    const paint = createSpray(() => {}),
+    const { paint, inkAt } = surface(),
       from = spraySample(front(0.4, 0.75), 1, null, 1 / 60, selection);
     const to = spraySample(front(0.72, 0.75), 1, from, 0.19, selection);
     paint.raster(to, []);
-    for (let x = 64; x < 115; x++) assert.ok(inkAt(paint, x, 120)[3] > 10, profile.name);
+    for (let x = 64; x < 115; x++) assert.ok(inkAt(x, 120)[3] > 10, profile.name);
     let width = 0;
-    for (let y = 0; y < 256; y++) if (inkAt(paint, 90, y)[3] > 9) width++;
+    for (let y = 0; y < 256; y++) if (inkAt(90, y)[3] > 9) width++;
     assert.ok(width > prior, `${profile.name} ${width} after ${prior}`);
     if (profile.name === 'Needle') assert.ok(width <= 6);
     if (profile.name === 'Fat Boy') assert.ok(width > 30);

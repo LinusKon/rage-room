@@ -5,6 +5,9 @@ import { weaveOf } from '../textiles/textiles.js';
 import { addOvenLining } from '../physics/brittle.js';
 import { dressBedside } from './bedside.js';
 import { turnPorcelain, exposeCuts } from '../physics/porcelain.js';
+import { apartmentImages } from './apartment-images.js';
+import { loadingStep, roomAsset } from './apartment-load.js';
+import { readPackedGeometry, cutCache } from './packed-geometry.js';
 
 // Load the mesh and texture URLs only after the player enters the apartment.
 const urls = import.meta.glob('../../content/apartment/{flat.json,flat*.bin,T*.webp}', {
@@ -13,13 +16,6 @@ const urls = import.meta.glob('../../content/apartment/{flat.json,flat*.bin,T*.w
   import: 'default',
 });
 const url = (name) => urls['../../content/apartment/' + name];
-async function read(name, compression) {
-  const response = await fetch(url(name));
-  if (!response.ok) throw Error('Missing apartment asset: ' + name);
-  if (name === 'flat.json') return response.json();
-  if (!compression) return response.arrayBuffer();
-  return new Response(response.body.pipeThrough(new DecompressionStream(compression))).arrayBuffer();
-}
 // Five curled sepals grow out of the same little socket as the stalk.
 // Fold the skirt of a closed profile, leaving the two stem rings round.
 function shapeCalyx(g, seed) {
@@ -160,15 +156,6 @@ function shapeOrange(g, role, seed) {
   return { centre, scale };
 }
 
-function geometry(p, data) {
-  const g = new T.BufferGeometry();
-  const stream = new T.InterleavedBuffer(new Float32Array(data, p.offset, p.vertices * 8), 8);
-  g.setAttribute('position', new T.InterleavedBufferAttribute(stream, 3, 0));
-  g.setAttribute('normal', new T.InterleavedBufferAttribute(stream, 3, 3));
-  g.setAttribute('uv', new T.InterleavedBufferAttribute(stream, 2, 6));
-  g.setIndex(new T.BufferAttribute(new Uint32Array(data, p.offset + p.vertices * 32, p.indices), 1));
-  return g;
-}
 // Native exterior surfaces are unlit. Roll off the sky and sun without
 // flattening contrast in the rooflines or double-lighting the painted walls.
 const radiance = { sun: 620, sky: 74, lit: 48, courtyard: 16, city: 9 };
@@ -271,10 +258,11 @@ function shapeBlade(g, part) {
 }
 
 export async function loadApartment(colors) {
-  const { pieces: source, lower, upper, eye, look, fov, studies, compression } = await read('flat.json');
-  const buffers = new Map(),
-    textures = new Map(),
-    loader = new T.TextureLoader(),
+  const { pieces: source, lower, upper, eye, look, fov, studies, compression } = await roomAsset(
+    url('flat.json'), (response) => response.json(),
+  );
+  const textures = new Map(),
+    files = new Set(),
     scenery = [];
   const workwear = new URL('../../content/apartment/workwear.webp', import.meta.url).href;
   const patina = new URL('../../content/apartment/patina.webp', import.meta.url).href;
@@ -284,7 +272,7 @@ export async function loadApartment(colors) {
   textures.set(patina, T.NoColorSpace);
   textures.set(relief, T.NoColorSpace);
   for (const p of source) {
-    buffers.set(p.file, null);
+    files.add(p.file);
     if (p.shard) continue;
     if (p.role === 'arm' && /_(Leather|Suede|Sweatshirt|Rib)$/.test(p.name)) {
       p.texture = workwear;
@@ -295,25 +283,36 @@ export async function loadApartment(colors) {
     if (p.texture) textures.set(p.texture, T.SRGBColorSpace);
     if (typeof p.relief === 'string' && p.relief) textures.set(p.relief, T.NoColorSpace);
   }
-  await Promise.all([
-    ...Array.from(buffers.keys(), async (file) => buffers.set(file, await read(file, compression))),
-    ...Array.from(textures, async ([name, space]) => {
-      const map = await loader.loadAsync(
-        name === workwear || name === patina || name === relief || name === grain ? name : url(name),
-      );
-      map.flipY = false;
-      map.wrapS = map.wrapT = T.RepeatWrapping;
-      map.colorSpace = space;
-      map.anisotropy = 4;
-      textures.set(name, map);
-    }),
-  ]);
+  const images = apartmentImages(textures, (name) =>
+    name === workwear || name === patina || name === relief || name === grain ? name : url(name),
+  );
+  const batch = new AbortController();
+  const total = textures.size + files.size;
+  let received = 0;
+  async function download(href, consume) {
+    const result = await roomAsset(href, consume, batch.signal);
+    loadingStep(`Loading room · ${++received} / ${total}`);
+    return result;
+  }
+  function readMesh(file) {
+    return download(url(file), (response) => {
+      if (!compression) return response.arrayBuffer();
+      return new Response(response.body.pipeThrough(new DecompressionStream(compression))).arrayBuffer();
+    });
+  }
+  let groups;
+  try {
+    [groups] = await Promise.all([readPackedGeometry(source, readMesh), images.fetch(download)]);
+  } catch (error) {
+    batch.abort();
+    throw error;
+  }
+  loadingStep('Setting up furniture…');
   const model = new T.Group(),
     pieces = new Map(),
-    fragments = new Map(),
+    fragments = cutCache(),
     finishes = new Map();
   const objects = new Map(),
-    slots = new Map(),
     regions = [],
     parts = [],
     view = [],
@@ -334,7 +333,7 @@ export async function loadApartment(colors) {
   };
   for (const p of source) {
     if (p.shard) continue;
-    const g = geometry(p, buffers.get(p.file)),
+    const g = p.geometry,
       map = textures.get(p.texture) ?? null,
       color = new T.Color(...p.color);
     const normalMap = textures.get(p.relief) ?? null;
@@ -554,28 +553,11 @@ export async function loadApartment(colors) {
       study: p.study,
       motion: studies?.[p.study],
     });
-    slots.set(p.part, slot);
+    const group = groups.get(p.part);
+    if (group) fragments.pack(slot, group);
     pieces.set(slot, { geometry: g, material: finishes.get(finish) });
     if (role === 'mirror') mirror = vanityMirror(slot, b);
   }
-  for (const p of source)
-    if (p.shard) {
-      const slot = slots.get(p.part);
-      const g = geometry(p, buffers.get(p.file));
-      g.setAttribute('partId', new T.BufferAttribute(new Uint16Array(p.vertices).fill(slot), 1));
-      g.setAttribute('outside', new T.BufferAttribute(new Uint8Array(p.vertices).fill(1), 1));
-      // A secondary strip replaces its parent on a later blow. Adding both
-      // to the first release would double the oak mass and overlap colliders.
-      if (p.parentShard != null) {
-        const parent = source[p.parentShard];
-        if (!parent?.fragment || parent.part !== p.part) throw Error('Invalid fragment parent: ' + p.name);
-        (parent.fragment.userData.children ??= []).push(g);
-      } else {
-        if (!fragments.has(slot)) fragments.set(slot, []);
-        fragments.get(slot).push(g);
-      }
-      p.fragment = g;
-    }
   const turned = new Set([
     'vase',
     'dish',
@@ -601,11 +583,12 @@ export async function loadApartment(colors) {
     const { role } = parts[index - 1],
       smooth = turned.has(role) || !!material.defines.PLANTER;
     if (smooth) turnPorcelain(geometry, role === 'vase');
-    const cuts = fragments.get(index);
-    if (cuts) exposeCuts(geometry, cuts, smooth);
+    const group = groups.get(parts[index - 1].nativePart);
+    if (group) group.finish = (cuts) => exposeCuts(geometry, cuts, smooth);
   }
   addOvenLining(parts, pieces, fragments);
   dressBedside(parts, pieces, fragments, regions, layout.placed, key);
+  fragments.clear();
   const light = apartmentLight(model, layout.box);
   for (const { material } of scenery) material.onBeforeCompile = light.shade;
   function material(source, shared, helpers) {
@@ -629,6 +612,8 @@ export async function loadApartment(colors) {
     model,
     pieces,
     fragments,
+    images,
+    warmCuts: (index) => fragments.warm(index),
     material,
     view,
     scenery,

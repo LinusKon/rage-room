@@ -371,7 +371,7 @@ function dent(ctx, rng, s) {
 }
 
 // Raster is calibrated to the rest pose. Keep stamps inside the struck material on the struck object.
-export function createMarks(w, h, evidence, parts) {
+export function createMarks(w, h, evidence, parts, gl) {
   const atlas = document.createElement('canvas');
   atlas.width = w;
   atlas.height = h;
@@ -393,7 +393,8 @@ export function createMarks(w, h, evidence, parts) {
   // Row 1 carries two immutable texels per part. Children inherit their parent's shell,
   // so another split never grows a fresh bezel or a second display stack.
   const first = width * 2;
-  let field = new Float32Array(width * 3 * 4),
+  const baseLength = width * 3 * 4;
+  let field = new Float32Array(baseLength),
     next = first;
   const makeTexture = () =>
     new T.DataTexture(field, width, field.length / (4 * width), T.RGBAFormat, T.FloatType);
@@ -520,7 +521,7 @@ export function createMarks(w, h, evidence, parts) {
     }
     const start = next * 4;
     if (start + 12 > field.length) {
-      const larger = new Float32Array(field.length * 2);
+      const larger = new Float32Array(field.length + baseLength);
       larger.set(field);
       field = larger;
       localHits.value.dispose();
@@ -551,13 +552,26 @@ export function createMarks(w, h, evidence, parts) {
     next += 3;
     sideDamage.value = localHits.value.needsUpdate = true;
   }
-  const spray = createSpray(addSide);
+  const spray = createSpray(addSide, (x, y, layer, size, data) => {
+    gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, 0, x, y, layer, size, size, 1, gl.RGBA, gl.UNSIGNED_BYTE, data);
+  });
   function clear() {
     spray.clear();
     dst.clearRect(0, 0, w, h);
     texture.needsUpdate = true;
     if (sideDamage.value) {
-      field.fill(0, 0, width * 4);
+      // Keep the immutable part bounds, but release excess strike rows.
+      if (field.length > baseLength) {
+        const base = new Float32Array(baseLength);
+        base.set(field.subarray(width * 4, first * 4), width * 4);
+        field = base;
+        localHits.value.dispose();
+        localHits.value = makeTexture();
+      } else {
+        field.fill(0, 0, width * 4);
+        field.fill(0, first * 4, next * 4);
+      }
+      localHits.value.needsUpdate = true;
       next = first;
       sideDamage.value = false;
     }

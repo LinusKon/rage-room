@@ -125,14 +125,21 @@ export function turnPorcelain(g, subdivide) {
 // crumb. Split just the seam: interpolating the skin flag through the cap
 // paints half the cut with crust, and carries spray onto the interior.
 function splitSeam(g, inside) {
-  const { position, normal, uv, outside, partId } = g.attributes,
-    idx = g.index.array;
+  const { position, normal, uv, outside, partId } = g.attributes;
+  let idx = g.index.array;
   const copies = new Map();
   for (const t of inside)
     for (let k = t; k < t + 3; k++) {
       const i = idx[k];
       if (!outside.getX(i)) continue;
-      if (!copies.has(i)) copies.set(i, position.count + copies.size);
+      if (!copies.has(i)) {
+        const next = position.count + copies.size;
+        if (next >= 65535 && idx instanceof Uint16Array) {
+          idx = new Uint32Array(idx);
+          g.setIndex(new T.BufferAttribute(idx, 1));
+        }
+        copies.set(i, next);
+      }
       idx[k] = copies.get(i);
     }
   if (!copies.size) return;

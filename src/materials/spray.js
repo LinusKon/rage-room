@@ -1,26 +1,15 @@
 import * as T from 'three';
 
 import { colors, caps, standardSpray } from './spray-kit.js';
+import { cell, pitch, paintPages } from './spray-pages.js';
 
-// The material reads one premultiplied RGBA layer per square, not a shader
-// loop over the entire pointer path. Adjacent panels share the same lattice.
-const size = 256,
+// Adjacent panels share the same lattice and one directory per wall square.
+const size = 4 * cell,
   span = 1.6,
   scale = size / span,
-  area = size * size;
-// Share a layer between sixteen smaller charts. Even a keyboard-sized
-// component should not cost as much texture space as a wall panel.
-const cell = size / 4,
   patch = cell / scale;
 const vertical = new T.Vector3(0, 1, 0),
   across = new T.Vector3(1, 0, 0);
-function texture(layers) {
-  const image = new T.DataArrayTexture(new Uint8Array(4 * layers * area), size, size, layers);
-  image.format = T.RGBAFormat;
-  image.magFilter = image.minFilter = T.LinearFilter;
-  image.needsUpdate = true;
-  return image;
-}
 function stipple(x, y) {
   let h = Math.imul(x, 73856093) ^ Math.imul(y, 19349663);
   h = Math.imul(h ^ (h >>> 16), 0x7feb352d);
@@ -145,31 +134,16 @@ export function deposit(s, prev, held, dt) {
   held.bead = t;
 }
 
-export function createSpray(attach) {
-  const ink = { value: texture(1) },
+export function createSpray(attach, send) {
+  const store = paintPages(send),
     tiles = new Map();
-  let layers = 0,
-    small = 0;
-  function allocate() {
-    const layer = layers++;
-    if (layer === ink.value.image.depth) {
-      const old = ink.value;
-      ink.value = texture(layer * 2);
-      ink.value.image.data.set(old.image.data);
-      old.dispose();
-      // Three only uploads dirty layers, including on a new GPU allocation.
-      for (let k = 0; k < layer; k++) ink.value.addLayerUpdate(k);
-    }
-    return layer;
-  }
-  function layerFor(sample, i, j, walls) {
+  function chartFor(sample, i, j, walls) {
     const { axis, u, plane, sign, chart } = sample;
     if (chart) {
       const { piece, id, n, right, up, inside } = chart;
       const key = `${piece}:${inside}:${n.x}:${n.y}:${n.z}:${Math.round(plane * 1000)}:${i}:${j}`;
       if (tiles.has(key)) return tiles.get(key);
-      if (small % 16 === 0) small = allocate() * 16;
-      const slot = small++;
+      const slot = store.allocate();
       tiles.set(key, slot);
       const center = n
         .clone()
@@ -189,7 +163,7 @@ export function createSpray(attach) {
     }
     const key = `${axis}:${sign}:${Math.round(plane * 1000)}:${i}:${j}`;
     if (tiles.has(key)) return tiles.get(key);
-    const layer = allocate();
+    const layer = store.wall();
     tiles.set(key, layer);
     const center = new T.Vector3(),
       normal = new T.Vector3();
@@ -236,51 +210,71 @@ export function createSpray(attach) {
     const stride = s.chart ? cell : size;
     for (let j = Math.floor(lo / stride); j <= Math.floor(hi / stride); j++)
       for (let i = Math.floor(left / stride); i <= Math.floor(right / stride); i++) {
-        const slot = layerFor(s, i, j, walls),
-          map = ink.value,
-          data = map.image.data;
-        const layer = s.chart ? slot >> 4 : slot;
-        const base = layer * area + (s.chart ? ((slot & 3) + ((slot >> 2) & 3) * size) * cell : 0);
-        for (let b = Math.max(lo, j * stride); b <= Math.min(hi, (j + 1) * stride - 1); b++) {
-          const v = (b + 0.5) / scale - y0;
-          for (let a = Math.max(left, i * stride); a <= Math.min(right, (i + 1) * stride - 1); a++) {
-            const u = (a + 0.5) / scale - x0,
-              t = len ? T.MathUtils.clamp((u * dx + v * dy) / len, 0, 1) : 0;
-            const h = (u - dx * t) / r,
-              w = (v - dy * t) / r;
-            const d = h * h + w * w * (run ? 1 : 0.79);
-            if (d >= 1) continue;
-            const k = base + (b - j * stride) * size + a - i * stride;
-            // Store optical depth, not individual flecks at the atlas's 6 mm
-            // pitch. A skewed fan splits into two faint lobes outside the core.
-            // Leave headroom for pooling as the hand slows down.
-            const density = run
-              ? 1.5 * (1 - d)
-              : (0.46 + 0.14 * w * w) *
-                (1 - d) *
-                Math.exp(-falloff * d - 1.52 * h * w + 1.06 * w * (w * w - 2 * h * h)) *
-                (1 + (0.15 + 1.27 * d) * (stipple(a, b) - 0.5));
-            // Source over in the palette’s encoded space. Store premultiplied
-            // channels so bilinear filtering against empty texels keeps the hue.
-            const opacity = -Math.expm1(-flow * density),
-              keep = 1 - opacity,
-              at = k * 4;
-            data[at] = Math.round(red * opacity + data[at] * keep);
-            data[at + 1] = Math.round(green * opacity + data[at + 1] * keep);
-            data[at + 2] = Math.round(blue * opacity + data[at + 2] * keep);
-            data[at + 3] = Math.round(255 * opacity + data[at + 3] * keep);
-          }
-        }
-        map.addLayerUpdate(layer);
-        map.needsUpdate = true;
+        const slot = chartFor(s, i, j, walls);
+        const ox = i * stride,
+          oy = j * stride;
+        const maxX = Math.min(right, ox + stride - 1),
+          maxY = Math.min(hi, oy + stride - 1);
+        // Include the preceding page when the stroke touches its overlap.
+        const firstX = Math.max(0, Math.floor((left - ox - 1) / cell)),
+          firstY = Math.max(0, Math.floor((lo - oy - 1) / cell));
+        for (let row = firstY; oy + row * cell <= maxY; row++)
+          for (let col = firstX; ox + col * cell <= maxX; col++)
+            stamp(slot, col, row, ox + col * cell, oy + row * cell, maxX, maxY);
       }
+
+    function stamp(slot, col, row, px, py, maxX, maxY) {
+      let data;
+      const endX = Math.min(maxX, px + cell),
+        endY = Math.min(maxY, py + cell);
+      for (let b = Math.max(lo, py); b <= endY; b++) {
+        const v = (b + 0.5) / scale - y0;
+        for (let a = Math.max(left, px); a <= endX; a++) {
+          const u = (a + 0.5) / scale - x0,
+            t = len ? T.MathUtils.clamp((u * dx + v * dy) / len, 0, 1) : 0;
+          const h = (u - dx * t) / r,
+            w = (v - dy * t) / r;
+          const d = h * h + w * w * (run ? 1 : 0.79);
+          if (d >= 1) continue;
+          data ??= store.write(s.chart ? slot : store.wallPage(slot, col, row));
+          const k = (b - py) * pitch + a - px;
+          // Store optical depth, not individual flecks at the atlas's 6 mm
+          // pitch. A skewed fan splits into two faint lobes outside the core.
+          // Leave headroom for pooling as the hand slows down.
+          const density = run
+            ? 1.5 * (1 - d)
+            : (0.46 + 0.14 * w * w) *
+              (1 - d) *
+              Math.exp(-falloff * d - 1.52 * h * w + 1.06 * w * (w * w - 2 * h * h)) *
+              (1 + (0.15 + 1.27 * d) * (stipple(a, b) - 0.5));
+          // Source over in the palette’s encoded space. Store premultiplied
+          // channels so bilinear filtering against empty texels keeps the hue.
+          const opacity = -Math.expm1(-flow * density),
+            keep = 1 - opacity,
+            at = k * 4;
+          data[at] = Math.round(red * opacity + data[at] * keep);
+          data[at + 1] = Math.round(green * opacity + data[at + 1] * keep);
+          data[at + 2] = Math.round(blue * opacity + data[at + 2] * keep);
+          data[at + 3] = Math.round(255 * opacity + data[at + 3] * keep);
+        }
+      }
+    }
   }
   function clear() {
     if (!tiles.size) return;
-    ink.value.image.data.fill(0, 0, 4 * layers * area);
     tiles.clear();
-    ink.value.clearLayerUpdates();
-    layers = small = 0;
+    store.clear();
   }
-  return { ink, raster, clear };
+  return {
+    ink: store.ink,
+    raster,
+    clear,
+    restore: store.restore,
+    get bytes() {
+      return store.bytes;
+    },
+    get layers() {
+      return store.layers;
+    },
+  };
 }

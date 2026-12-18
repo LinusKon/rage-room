@@ -29,6 +29,7 @@ const density = {
 };
 const maxExtra = 192;
 const glazed = (p) => p.role === 'window' || p.role === 'showerScreen';
+const cutCount = (p) => p.cutCount ?? p.cuts?.length;
 
 // Trace teeth along the bar, not just at the projection of a member's
 // centre. On a grazing stroke only the last few centimetres may cross it.
@@ -301,8 +302,8 @@ export function createStructure(scene, room, chips, audio, camera) {
       n +
       (p?.apartment && glazed(p)
         ? paneLimit - 1
-        : (p?.role === 'toilet' || p?.role === 'lens') && p.cuts
-          ? p.cuts.length - 1
+        : (p?.role === 'toilet' || p?.role === 'lens') && cutCount(p) != null
+          ? cutCount(p) - 1
           : 0),
     0,
   );
@@ -535,18 +536,20 @@ export function createStructure(scene, room, chips, audio, camera) {
     for (const part of batch) {
       if (part.study === 'tv' && part.kind === 'screen' && room.devices) fragile.push([part]);
       if (!part.drape) fixedKinds.set(part.handle, part.kind);
-      if (!part.apartment || !part.cuts) continue;
-      // Cook the high-resolution glazed cells once. Only the compact hull
-      // survives loading; no dormant bodies in the world or its 16 snapshots.
-      for (const g of part.cuts) {
+    }
+  }
+  // Cook expensive hulls under the reticle, never every dormant cell. An
+  // unanticipated impact takes the identical synchronous path in shard().
+  if (room.cutCache)
+    room.cutCache.prepare = (part, cuts) => {
+      for (const g of cuts) {
         if (!(g.userData.hullIndices?.length > 128)) continue;
         if (!g.boundingBox) g.computeBoundingBox();
         const center = g.boundingBox.getCenter(new T.Vector3()),
           size = g.boundingBox.getSize(new T.Vector3());
         hulls.set(g, cellProxy(part, g, center, size));
       }
-    }
-  }
+    };
   // A CCD rebound can leave zero impulse in the last solver manifold. Measure
   // the change in normal velocity across the step instead, never total speed.
   const incoming = new WeakMap(),
@@ -629,7 +632,7 @@ export function createStructure(scene, room, chips, audio, camera) {
     if (thin < 1e-6 || (thin <= 0.008 && p.kind !== 'glass' && p.study !== 'tv')) return cellBox(size);
     // A sparse sample can miss the tip of a prepared glass cell.
     const indices = geometry.userData.hullIndices;
-    const n = indices?.length ?? (p.cuts ? position.count : Math.min(64, position.count));
+    const n = indices?.length ?? (cutCount(p) != null ? position.count : Math.min(64, position.count));
     if (n < 4) return cellBox(size);
     const sample = new Float32Array(3 * n);
     // Convex proxies bridge the serrated seams of masonry. Give the cores
@@ -807,7 +810,8 @@ export function createStructure(scene, room, chips, audio, camera) {
     const masonry =
       intact &&
       (hit.masonryRadius !== undefined || (p.partition && (hit.tool === 'drill' || hit.tool === 'mallet')));
-    const prepared = source === p && !p.bored && p.cuts?.length >= 2 && p.cuts.length <= limit;
+    const count = source === p && !p.bored ? cutCount(p) : 0;
+    const prepared = count >= 2 && count <= limit;
     if (tile && !precise) chunks = paneFragments(p, hit, limit);
     else if (!chunks?.length) {
       // Prepared cells are a complete alternative, never mixed with a live
@@ -904,6 +908,7 @@ export function createStructure(scene, room, chips, audio, camera) {
       }
     }
     p.shards = leaves;
+    if (intact) room.cutCache?.split(p.index, glazed(p) && chunks);
     extra += chunks.length - 1;
     if (intact && p.study && glazed(p) && !precise && hit.tool !== 'pry') waves.schedule(p, hit);
     if (tile || floor) {
@@ -1324,7 +1329,7 @@ export function createStructure(scene, room, chips, audio, camera) {
         return;
       }
     }
-    if (p.apartment && p.role === 'toilet' && !p.loose && p.cuts?.length >= 3) {
+    if (p.apartment && p.role === 'toilet' && !p.loose && cutCount(p) >= 3) {
       breakBowl(p, hit, rng);
       return;
     }
@@ -1588,8 +1593,8 @@ export function createStructure(scene, room, chips, audio, camera) {
           ? 10
           : 13
         : heavy
-          ? Math.max(p.cuts?.length ?? 0, 7)
-          : (p.cuts?.length ?? (p.apartment ? 6 : 5));
+          ? Math.max(cutCount(p) ?? 0, 7)
+          : (cutCount(p) ?? (p.apartment ? 6 : 5));
     let budget = pane
         ? paneLimit - 1
         : Math.max(0, Math.min(Math.max(8, primaryLimit - 1), maxExtra + glazing - extra)),
@@ -1626,7 +1631,7 @@ export function createStructure(scene, room, chips, audio, camera) {
           item,
           hit,
           rng,
-          Math.max(2, cuts?.length ?? hit.masonryCuts?.length ?? item.cuts?.length ?? 4),
+          Math.max(2, cuts?.length ?? hit.masonryCuts?.length ?? cutCount(item) ?? 4),
         );
       } else if (
         budget &&
@@ -1843,6 +1848,7 @@ export function createStructure(scene, room, chips, audio, camera) {
   }
   function restore(state) {
     chips.restore(state.chips);
+    room.cutCache?.clear();
     clinks.restore(state.clinks);
     glazing = state.glazing;
     extra = state.extra;
@@ -1879,6 +1885,7 @@ export function createStructure(scene, room, chips, audio, camera) {
       } else {
         splits.delete(p);
         p.shards = null;
+        room.cutCache?.release(p.index);
         p.loose = false;
         p.mesh.visible = true;
         if (p.backing) {

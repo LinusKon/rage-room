@@ -832,6 +832,12 @@ body:has(dialog[open]) {
 #start:has(.loading-mug):after {
   display: none;
 }
+#start .room-step {
+  color: #c6bcb6;
+  font: 500 13px/1.5 system-ui, sans-serif;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0;
+}
 #start .loading-mug {
   position: relative;
   width: min(85vw, 47svh, 338px);

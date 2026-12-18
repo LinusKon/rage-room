@@ -204,9 +204,15 @@ test('a pinned drop ripples in place, settles and rewinds to the moving front', 
   assert.deepEqual(wave, crest);
   pool.step();
   assert.ok(wave[2] > crest[2]);
+  const film = scene.children[0].material.uniforms.film.value;
+  let released = false;
+  film.addEventListener('dispose', () => (released = true));
   pool.restore();
   assert.equal(pool.awake, false);
-  assert.equal(scene.children[0].visible, false);
+  assert.ok(released && !scene.children.length);
+  pool.restore(state);
+  pool.draw();
+  assert.deepEqual(scene.children[0].material.uniforms.impacts.value, crest);
 });
 
 test('a puddle follows its supporting surface and a wet edge conserves both water and pigment on release', () => {

@@ -1,4 +1,5 @@
 import { play } from './play.js';
+import { readyWithin } from './apartment-load.js';
 
 const palette = {
   unknown: '#696f74',
@@ -13,7 +14,7 @@ const palette = {
 };
 
 export async function launch(audio, pause) {
-  const { loadApartment } = await import('./apartment.js');
+  const { loadApartment } = await readyWithin(import('./apartment.js'));
   const { world, media } = await loadApartment(Object.keys(palette));
   const { title, layout, recipe, regions } = world;
   const { model, studio, empty } = media;
