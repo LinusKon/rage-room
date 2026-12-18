@@ -25,14 +25,26 @@ const portions = {
 const fillings = {
   note: [0.068, 0.0006, 0.071, 0xf3df75],
   page: [0.113, 0.0006, 0.15, 0xf6efd8],
-  peel: [0.026, 0.004, 0.05, 0xf98c0b],
-  pulp: [0.012, 0.008, 0.016, 0xffb543],
+  peel: [0.016, 0.0028, 0.033, 0xf98c0b],
+  pulp: [0.006, 0.0045, 0.013, 0xffab20],
   shaving: [0.009, 0.001, 0.026, 0xf8e5c2],
   crumb: [0.008, 0.005, 0.007, 0xdba860],
   soil: [0.011, 0.009, 0.01, 0x523724],
 };
 
-function looseShape([w, h, d]) {
+function looseShape([w, h, d], kind) {
+  if (kind === 'pulp') {
+    // A wet clump tapers into the membrane at one end.
+    const g = new T.IcosahedronGeometry(0.54, 1),
+      p = g.attributes.position;
+    for (let i = 0; i < p.count; i++) {
+      const z = p.getZ(i),
+        taper = 0.89 + 0.47 * z;
+      p.setXYZ(i, w * p.getX(i) * taper, h * (p.getY(i) * taper + 0.41 * z * z), d * z);
+    }
+    g.computeVertexNormals();
+    return g;
+  }
   if (h > 0.004) return new T.IcosahedronGeometry(0.55).scale(w, h, d);
   const g = new T.BoxGeometry(w, h, d, 3, 1, 7),
     pos = g.attributes.position;
@@ -40,6 +52,19 @@ function looseShape([w, h, d]) {
     const x = pos.getX(i) / w,
       z = pos.getZ(i) / d;
     pos.setY(i, pos.getY(i) + d * (0.51 * z * z + 0.16 * x * z - 0.058));
+  }
+  if (kind === 'peel') {
+    const color = new T.Color(),
+      tints = new T.BufferAttribute(new Float32Array(3 * pos.count), 3);
+    for (let i = 0; i < pos.count; i++) {
+      const x = pos.getX(i) / w,
+        z = pos.getZ(i) / d;
+      const inner = g.attributes.normal.getY(i) > 0.5;
+      color.setHex(inner ? 0xffe2ab : 0xf88407);
+      tints.setXYZ(i, color.r, color.g, color.b);
+      pos.setXYZ(i, x * w * (0.86 + 0.22 * Math.sin(z * 22)), pos.getY(i) + d * 0.23 * x * x, d * z);
+    }
+    g.setAttribute('color', tints);
   }
   g.computeVertexNormals();
   return g;
@@ -103,12 +128,16 @@ function batch(kind, sample, limit) {
   const cell = kind === 'cell',
     src = sample?.mesh.material;
   const stock = fillings[kind];
-  const geometry = sample ? sample.mesh.geometry : stock ? looseShape(stock) : turned(cell);
+  const geometry = sample ? sample.mesh.geometry : stock ? looseShape(stock, kind) : turned(cell);
   const mat = new T.MeshStandardMaterial(
     src
       ? { map: src.map, color: src.color, roughness: src.roughness }
       : stock
-        ? { color: stock[3], roughness: kind === 'pulp' ? 0.23 : 0.81 }
+        ? {
+            color: kind === 'peel' ? 0xffffff : stock[3],
+            vertexColors: kind === 'peel',
+            roughness: kind === 'pulp' ? 0.16 : kind === 'peel' ? 0.39 : 0.81,
+          }
         : { vertexColors: true, roughness: cell ? 0.36 : 0.84, metalness: cell ? 0.47 : 0 },
   );
   const mesh = new T.InstancedMesh(geometry, mat, limit);

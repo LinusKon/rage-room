@@ -1,6 +1,9 @@
 import { isCloth } from '../physics/joints.js';
 import { RESONANCE_RATE, resonanceFrames, resonate } from '../physics/instruments.js';
-import riffUrl from '../../content/audio/riff.mp3?url&no-inline';
+import leanbackUrl from '../../content/foyer/leanback.mp3?url&no-inline';
+import westsideUrl from '../../content/foyer/westside.mp3?url&no-inline';
+import contactsUrl from '../../content/foyer/contacts.wav?url&no-inline';
+import cues from '../../content/foyer/contacts.json';
 import courtyardUrl from '../../content/audio/courtyard.wav?url&no-inline';
 
 const urls = import.meta.glob(['../../content/audio/*.wav', '!../../content/audio/courtyard.wav'], {
@@ -15,6 +18,7 @@ const GLASS_TICKS = ['sliver-0', 'sliver-1', 'sliver-2', 'sliver-3'];
 const MATERIAL = {
   unknown: { knock: ['padded-drop'], break: [], floor: ['padded-drop'], mass: 0.2 },
   wood: { floor: ['wood-thud'], mass: 1 },
+  citrus: { knock: ['padded-drop'], break: [], floor: ['padded-drop'], mass: 0.22 },
   metal: { knock: ['metal-a', 'metal-b'], break: ['contact-2'], floor: ['metal-a', 'metal-b'], mass: 0.83 },
   screen: {
     knock: ['plastic-knock', 'glass-clink'],
@@ -54,11 +58,12 @@ const SWING = 2;
 const BREAK = 3;
 const CONTACT = 4;
 const MASTER_GAIN = 0.68;
-const MUSIC_GAIN = 0.23;
-const DUCK_GAIN = 0.082;
+const MUSIC_GAIN = 0.3;
+const DUCK_GAIN = 0.108;
 const REFLECTIONS = [
-  [0.019, -0.66, 0.088],
-  [0.037, 0.72, 0.057],
+  [0.012, -0.57, 0.103],
+  [0.026, 0.74, 0.079],
+  [0.052, -0.36, 0.047],
 ];
 const clamp = (x, min, max) => Math.max(min, Math.min(max, x));
 const unit = (seed) => (seed >>> 0) / 0x100000000;
@@ -182,10 +187,10 @@ function makeOutput(context) {
   music.gain.value = MUSIC_GAIN;
   music.connect(master);
 
-  // Two short wall returns, no feedback or artificial sustain. Dry location stays intelligible.
+  // Short, asymmetric wall returns, no feedback or artificial sustain. Dry location stays intelligible.
   const room = context.createBiquadFilter();
   room.type = 'lowpass';
-  room.frequency.value = 2450;
+  room.frequency.value = 3650;
   room.Q.value = 0.5;
   const wet = context.createGain();
   wet.connect(dry);
@@ -238,7 +243,7 @@ export function createAudio(button) {
   const buffers = new Map();
   const voices = new Set();
   let enabled = button.getAttribute('aria-pressed') !== 'false';
-  let context, output, pendingLoop, outside;
+  let context, output, outside;
   let paused = false;
   let contextFailed = false;
   let musicFailed = false;
@@ -246,7 +251,7 @@ export function createAudio(button) {
   let duckUntil = 0;
   let serial = 0;
   const supported = Boolean(window.AudioContext);
-  const totalFiles = Object.keys(urls).length;
+  const totalFiles = Object.keys(urls).length + 1;
   const active = () => enabled && !paused && !document.hidden;
   const audible = () => active() && context?.state === 'running';
 
@@ -281,10 +286,42 @@ export function createAudio(button) {
     return context.decodeAudioData(await response.arrayBuffer());
   }
 
+  // Keep the last groove until its replacement is decoded. A rapid tool
+  // change cancels the pending choice, never the fade on an existing voice.
+  const tracks = new Map();
+  let selected = leanbackUrl,
+    current;
   function startLoop() {
-    if (!pendingLoop || !audible()) return;
-    pendingLoop.start();
-    pendingLoop = undefined;
+    if (!audible() || current?.url === selected) return;
+    const track = tracks.get(selected);
+    if (!track?.buffer) return;
+    const now = context.currentTime;
+    if (current) {
+      const { gain, source, start, track: previous } = current;
+      previous.offset = (now - start) % source.buffer.duration;
+      gain.gain.setTargetAtTime(0, now, 0.087);
+      source.stop(now + 0.53);
+    }
+    const source = context.createBufferSource(),
+      gain = context.createGain();
+    source.buffer = track.buffer;
+    source.loop = true;
+    source.connect(gain).connect(output.music);
+    gain.gain.value = 0;
+    gain.gain.setTargetAtTime(1, now, current ? 0.093 : 0.18);
+    source.start(now, track.offset);
+    current = { url: selected, gain, source, track, start: now - track.offset };
+  }
+  function score(spray) {
+    selected = spray ? westsideUrl : leanbackUrl;
+    startLoop();
+  }
+  function entry() {
+    if (!context || !active()) return;
+    // The synthesized crack is available synchronously on the first click.
+    const now = context.currentTime;
+    play('pane-snap', now, 0.77, -0.12, 1.18, 11900, BREAK);
+    play('crumble', now + 0.075, 0.25, 0.24, 1.68, 9100, DETAIL);
   }
 
   // Only the apartment has openable glazing. A crack leaves the acoustic seal
@@ -325,18 +362,26 @@ export function createAudio(button) {
     buffers.set('crumble', crumble(context));
     buffers.set('pane-snap', paneSnap(context));
     buffers.set('water', waterSound(context));
-    decode(riffUrl)
-      .then((buffer) => {
-        pendingLoop = context.createBufferSource();
-        pendingLoop.buffer = buffer;
-        pendingLoop.loop = true;
-        pendingLoop.connect(output.music);
-        startLoop();
-      })
+    for (const url of [leanbackUrl, westsideUrl]) {
+      const track = { offset: 0 };
+      tracks.set(url, track);
+      decode(url)
+        .then((buffer) => {
+          track.buffer = buffer;
+          startLoop();
+        })
+        .catch((error) => {
+          musicFailed = true;
+          showState();
+          console.warn('Music:', error);
+        });
+    }
+    decode(contactsUrl)
+      .then((buffer) => buffers.set('contacts', buffer))
       .catch((error) => {
-        musicFailed = true;
+        failedFiles++;
         showState();
-        console.warn('Music: riff', error);
+        console.warn('Foley: contact bank', error);
       });
     for (const [file, url] of Object.entries(urls)) {
       const name = file.slice(file.lastIndexOf('/') + 1, -4);
@@ -432,7 +477,7 @@ export function createAudio(button) {
     release(voice);
   }
 
-  function play(sound, time, level, panValue, rate, cutoff, priority) {
+  function play(sound, time, level, panValue, rate, cutoff, priority, cue, limit = Infinity) {
     const recorded = typeof sound === 'string';
     const buffer = recorded ? buffers.get(sound) : null;
     if (recorded && !buffer) return; // Never play a late contact when a recording is still loading.
@@ -466,25 +511,46 @@ export function createAudio(button) {
     source.onended = () => {
       if (voices.has(voice)) release(voice);
     };
-    source.start(time);
+    if (cue) {
+      const duration = Math.min(cue[1], limit);
+      voice.offset = cue[0];
+      voice.duration = duration;
+      if (duration < cue[1]) {
+        // A knock gets only the attack, not the destruction that follows it.
+        voice.fade = duration / rate;
+        voice.gain.gain.setValueAtTime(level, time + voice.fade * 0.53);
+        voice.gain.gain.linearRampToValueAtTime(0, time + voice.fade);
+      }
+      source.start(time, voice.offset, duration);
+    } else source.start(time);
     if (priority >= BREAK) duck(context.currentTime, sound === 'glass-shatter');
+    return voice;
   }
 
-  function footstep(index, speed, soft) {
+  function footstep(index, speed, surface) {
     if (!audible()) return;
-    const side = index % 2 ? 0.13 : -0.13,
+    const side = index % 2 ? 0.16 : -0.16,
       variation = unit(mix(++serial));
-    const rate = 0.91 + speed * 0.09 + 0.1 * (variation - 0.5);
+    const rate = 0.91 + speed * 0.09 + 0.086 * (variation - 0.5);
     const sample = (index + 2 * Math.floor(index / 4)) % 4;
-    play(
-      `step-${soft ? 'soft' : 'wood'}-${sample}`,
-      context.currentTime,
-      0.12 + 0.16 * speed,
-      side,
-      rate,
-      soft ? 3600 : 5700,
-      DETAIL,
-    );
+    const now = context.currentTime,
+      level = 0.18 + 0.21 * speed;
+    const soft = surface === 'rug',
+      tile = surface === 'tile';
+    const cue = cues[`step-${surface}-${sample}`];
+    const shoe = play('contacts', now, level, side, rate, soft ? 5100 : tile ? 10600 : 8400, DETAIL, cue);
+    // Retain the weight of the heel below the close scrape of each sole.
+    if (!shoe || soft || surface === 'wood') {
+      play(
+        `step-${soft ? 'soft' : 'wood'}-${sample}`,
+        now,
+        level * (shoe ? 0.35 : 0.82),
+        side,
+        rate * 0.89,
+        shoe ? 1200 : 5200,
+        DETAIL,
+      );
+    }
   }
 
   function shuffle(kind) {
@@ -512,22 +578,31 @@ export function createAudio(button) {
     );
   }
 
-  let runningTool;
+  let runningTool, ball;
+  function rattle(start) {
+    if (voices.has(ball)) {
+      const now = context.currentTime;
+      ball.gain.gain.setTargetAtTime(0, now, 0.006);
+      ball.source.stop(now + 0.03);
+    }
+    ball = start && audible() ? play('can-rattle', context.currentTime, 0.9, 0.17, 1, 11300, CONTACT) : null;
+  }
   function motor(tool, loaded = false) {
     if (!tool) {
       if (!runningTool) return;
       const { gain, source } = runningTool,
         now = context.currentTime;
-      gain.gain.setTargetAtTime(0, now, 0.019);
-      source.playbackRate.setTargetAtTime(0.55, now, 0.068);
-      source.stop(now + 0.13);
+      const can = runningTool.spray;
+      gain.gain.setTargetAtTime(0, now, can ? 0.008 : 0.019);
+      if (!can) source.playbackRate.setTargetAtTime(0.55, now, 0.068);
+      source.stop(now + (can ? 0.045 : 0.13));
       runningTool = null;
       return;
     }
     if (!audible()) return;
     const now = context.currentTime;
     if (!runningTool) {
-      const buffer = buffers.get(`tool-${tool}`);
+      const buffer = buffers.get(tool === 'spray' ? 'can-hiss' : `tool-${tool}`);
       if (!buffer) return;
       const source = context.createBufferSource();
       source.buffer = buffer;
@@ -542,15 +617,16 @@ export function createAudio(button) {
         0.14,
       );
       source.onended = () => release(voice);
+      voice.spray = tool === 'spray';
       source.start(now);
       runningTool = voice;
-      if (tool === 'spray') play('metal-b', now, 0.075, 0.14, 1.65, 4700, DETAIL);
+      if (voice.spray) play('can-valve', now, 0.91, 0.14, 1, 11200, DETAIL);
     }
     if (runningTool.loaded === loaded) return;
     runningTool.loaded = loaded;
     const rate = tool === 'spray' ? 1 : loaded ? 0.89 : 1.12;
     runningTool.source.playbackRate.setTargetAtTime(rate, now, 0.054);
-    runningTool.gain.gain.setTargetAtTime(tool === 'spray' ? 0.69 : loaded ? 0.54 : 0.32, now, 0.013);
+    runningTool.gain.gain.setTargetAtTime(tool === 'spray' ? 0.46 : loaded ? 0.54 : 0.32, now, 0.013);
   }
   function swing(pan, variant, tool, contact = 0.156) {
     if (!audible()) return;
@@ -596,7 +672,8 @@ export function createAudio(button) {
 
   function impact(hit, apartment = false) {
     if (!audible()) return;
-    const { id, kind, seed, stage, electric, pan, broken } = hit;
+    const { id, seed, stage, electric, pan, broken } = hit;
+    const kind = hit.study === 'citrus' ? 'citrus' : hit.kind;
     const {
       knock,
       break: fracture,
@@ -604,7 +681,7 @@ export function createAudio(button) {
     } = hit.plaster ? MATERIAL.plaster : isCloth(hit) ? CLOTH : MATERIAL[kind];
     const variant = mix(seed ^ Math.imul(id, 7919) ^ Math.imul(stage, 65537));
     const time = context.currentTime;
-    const force = hit.landing
+    let force = hit.landing
       ? clamp(hit.speed * 0.21, 0.34, 0.94)
       : Math.min(1, 0.74 + 0.075 * (stage - 1) + 0.04 * broken);
     const rate = 1.12 - 0.24 * mass + 0.16 * unit(mix(variant));
@@ -632,12 +709,34 @@ export function createAudio(button) {
                     ? 'paper-a'
                     : kind === 'fabric'
                       ? 'cloth-rustle'
-                      : 'crumble';
+                      : kind === 'citrus'
+                        ? 'padded-drop'
+                        : 'crumble';
         play(contact, time, 0.11, pan, 1.3 + 0.4 * unit(variant), 5400, DETAIL);
         return;
       }
     } else if (apartment && !hit.landing)
       play('contact-2', time, 0.39 * force, pan, 0.94 + 0.035 * hit.variant, 4600, CONTACT);
+    // Play the recorded object, then layer the material response. The same
+    // study may own a whole cabinet: don't restart it for each tooth or shard.
+    const cue = apartment && !hit.rehit && cues[hit.study];
+    if (cue && (broken || !hit.scoring)) {
+      const full = broken || hit.spill || hit.electric || hit.filling;
+      const level = (full ? 0.92 : 0.57) * force;
+      const pitch = 0.959 + 0.073 * unit(variant);
+      const layer = play(
+        'contacts',
+        time,
+        level,
+        pan,
+        pitch,
+        full ? 11600 : 6400,
+        full ? BREAK : CONTACT,
+        cue,
+        full ? Infinity : 0.112,
+      );
+      if (layer) force *= full ? 0.64 : 0.79;
+    }
     if (hit.spill) {
       const filling = hit.spill.kind;
       if (filling === 'playingCard') {
@@ -763,9 +862,12 @@ export function createAudio(button) {
       }
       return;
     }
-    if (hit.spill?.kind === 'peel' || hit.spill?.kind === 'crumb' || hit.spill?.kind === 'soil') {
+    if (kind === 'citrus') {
+      play('padded-drop', time + 0.015, 0.38 * force, pan, 1.2, 1900, DETAIL);
+      return;
+    }
+    if (hit.spill?.kind === 'crumb' || hit.spill?.kind === 'soil') {
       play('crumble', time, 0.42 * force, pan, 1.53, 5200, CONTACT);
-      if (hit.spill.kind === 'peel') play('padded-drop', time + 0.021, 0.37, pan, 1.22, 1900, DETAIL);
       return;
     }
     if (hit.spill?.kind === 'page' || hit.spill?.kind === 'note') {
@@ -805,13 +907,17 @@ export function createAudio(button) {
     }
   }
 
-  function land(kind, energy, pan, cloth, radius) {
+  function land(kind, energy, pan, cloth, radius, study) {
     if (!audible() || energy < 0.045) return;
     const { floor, mass } = cloth ? CLOTH : MATERIAL[kind];
     const force = Math.min(energy, 1);
     const seed = mix(++serial);
     const level = (kind === 'glass' ? 0.58 : 0.19 + 0.33 * mass) * force ** 0.72;
     const pitch = clamp(1.25 - 1.2 * radius, 0.78, 1.26) + 0.13 * (unit(seed) - 0.5);
+    const body = cues[study];
+    if (body && !cloth && radius > 0.075 && force > 0.26) {
+      play('contacts', context.currentTime, 0.39 * level, pan, pitch, 4100, LANDING, body, 0.091);
+    }
     if (kind === 'wood') {
       play(
         radius < 0.22 ? 'wood-knock' : 'wood-thud',
@@ -867,5 +973,20 @@ export function createAudio(button) {
     else syncPlayback();
   });
 
-  return { unlock, swing, motor, impact, land, splash, footstep, shuffle, courtyard, stop, setPaused };
+  return {
+    unlock,
+    entry,
+    score,
+    swing,
+    motor,
+    rattle,
+    impact,
+    land,
+    splash,
+    footstep,
+    shuffle,
+    courtyard,
+    stop,
+    setPaused,
+  };
 }

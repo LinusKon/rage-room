@@ -5,18 +5,17 @@ import { refine, refinedGeometry } from '../render/refine.js';
 // The kilim has a four-centimetre grid, two registered skins and a bound
 // perimeter. Split only the struck neighbourhood, always in its original
 // plane: repeated blows must find exactly the same threads after a rebound.
-function finer(g, stock, origin, budget) {
+function finer(g, stock, origin, budget, cos = 1, sin = 0) {
   const rest = {
     attributes: { ...g.attributes, position: g.attributes.fibreRest },
     index: stock,
     groups: [],
   };
-  const change = refine(
-    rest,
-    0.012,
-    budget,
-    (a, b) => Math.abs(a.x + b.x - 2 * origin.x) < 0.48 && Math.abs(a.z + b.z - 2 * origin.z) < 0.26,
-  );
+  const change = refine(rest, 0.012, budget, (a, b) => {
+    const x = a.x + b.x - 2 * origin.x,
+      z = a.z + b.z - 2 * origin.z;
+    return Math.abs(cos * x + sin * z) < 0.48 && Math.abs(cos * z - sin * x) < 0.26;
+  });
   if (!change.parents.length && g.attributes.position !== g.attributes.fibreRest) return;
   const result = refinedGeometry(rest, change);
   result.attributes.position.setUsage(T.DynamicDrawUsage);
@@ -32,7 +31,8 @@ function binding(g, stock, cut, tufts, floor, terry) {
     indices = [],
     roots = [],
     offsets = [],
-    curls = [];
+    curls = [],
+    snaps = [];
   const color = new T.Color();
   function vertex(root, x, y, z) {
     roots.push(root);
@@ -86,6 +86,8 @@ function binding(g, stock, cut, tufts, floor, terry) {
         }
       }
     }
+    const { cos, sin } = patch,
+      saw = patch.cut?.tool === 'saw';
     for (let j = 0; j < samples.length; j += stride) {
       const { i, side } = samples[j];
       if (cut[i]) continue;
@@ -94,16 +96,17 @@ function binding(g, stock, cut, tufts, floor, terry) {
       const curl = (rng() - 0.5) * 0.019,
         arc = 0.006 + 0.012 * rng(),
         tip = open ? (rng() - 0.5) * 0.015 : 0.002 * rng();
+      if (saw) snaps.push({ start: roots.length, patch, phase: rng() * 6.28 });
       color.setHex(terry ? 0xf2e4ca : rng() < 0.31 ? 0xa56f44 : 0xe7d2ac).multiplyScalar(0.54 + 0.62 * rng());
       for (let k = 0; k <= 4; k++) {
         const t = k / 4,
           x = curl * t + 0.002 * Math.sin(t * 6),
           r = width * (1 - 0.75 * t);
         const y = arc * 4 * t * (1 - t) + tip * t,
-          z = -side * length * t;
+          z = -side * length * t * (saw ? 0.57 : 1);
         if (k < 4) strip(roots.length);
-        vertex(i, x - r, y, z);
-        vertex(i, x + r, y + r * 0.42, z);
+        vertex(i, cos * (x - r) - sin * z, y, sin * (x - r) + cos * z);
+        vertex(i, cos * (x + r) - sin * z, y + r * 0.42, sin * (x + r) + cos * z);
       }
     }
   }
@@ -126,6 +129,15 @@ function binding(g, stock, cut, tufts, floor, terry) {
   function draw(now) {
     for (let i = 0; i < roots.length; i++)
       attr.setY(i, Math.max(floor, position.getY(roots[i]) + offsets[i]));
+    for (const { start, patch, phase } of snaps) {
+      const age = now - (patch.time ?? -Infinity);
+      if (age > 0.65) continue;
+      const kick = 0.042 * Math.exp(-8 * age) * Math.sin(61 * age + phase);
+      for (let m = 2; m < 10; m++) {
+        const i = start + m;
+        attr.setY(i, Math.max(floor, attr.getY(i) + kick * (m >> 1) * 0.25));
+      }
+    }
     for (const { start, axis, sign, dir, patch, delay } of curls) {
       const age = now - (patch.time ?? -Infinity),
         curl = T.MathUtils.smoothstep(age - delay, 0, 0.32);
@@ -170,11 +182,14 @@ export function createRug(p) {
     rewind;
   const { kick = 1, lift = 1, spread = 1, tail = 1 } = p.motion ?? {};
   function apply(patch, time) {
-    const { index, origin, stage } = patch;
+    const { index, origin, stage, feed } = patch;
+    const span = feed ? Math.hypot(feed.x, feed.z) : 0;
+    patch.cos = span > 0.1 ? feed.x / span : 1;
+    patch.sin = span > 0.1 ? feed.z / span : 0;
     if (!patches.has(index)) {
       const g = p.mesh.geometry,
         budget = 24000 + source.attributes.position.count - g.attributes.position.count;
-      const fine = budget > 0 && finer(g, stock, origin, budget);
+      const fine = budget > 0 && finer(g, stock, origin, budget, patch.cos, patch.sin);
       if (fine) {
         if (g !== source) g.dispose();
         p.mesh.geometry = fine;
@@ -184,7 +199,15 @@ export function createRug(p) {
     patch.time = time;
     patches.set(index, patch);
     dirty = true;
-    if (time !== undefined) waves.push({ origin, time, stage, index, strength: patch.cut?.kick ?? 1 });
+    if (time !== undefined)
+      waves.push({
+        origin,
+        time,
+        stage,
+        index,
+        strength: patch.cut?.kick ?? 1,
+        saw: patch.cut?.tool === 'saw',
+      });
   }
   function shape() {
     const g = p.mesh.geometry,
@@ -193,7 +216,7 @@ export function createRug(p) {
       tufts = [];
     settled = new Float32Array(rest.count);
     for (const [index, patch] of patches) {
-      const { origin, stage, cut: tear } = patch,
+      const { origin, stage, cut: tear, cos, sin } = patch,
         open = !!tear || stage >= 2,
         samples = [],
         hem = [];
@@ -201,10 +224,15 @@ export function createRug(p) {
       const length = tear?.length ?? 0.08 + 0.035 * (stage - 1),
         width = tear?.width ?? 0.032 + 0.022 * (stage - 1);
       for (let i = 0; i < rest.count; i++) {
-        const x = rest.getX(i) - origin.x,
-          z = rest.getZ(i) - origin.z;
-        if (Math.abs(x) > length * 2 || Math.abs(z) > width * 2 + (tear?.tool === 'pry' ? 0.07 : 0.01)) continue;
-        const slit = tear ? z - tear.axis(x) : z - 0.0072 * Math.sin(48 * x) - 0.0029 * Math.sin(170 * x + 30 * z);
+        const dx = rest.getX(i) - origin.x,
+          dz = rest.getZ(i) - origin.z;
+        const x = dx * cos + dz * sin,
+          z = dz * cos - dx * sin;
+        if (Math.abs(x) > length * 2 || Math.abs(z) > width * 2 + (tear?.tool === 'pry' ? 0.07 : 0.01))
+          continue;
+        const slit = tear
+          ? z - tear.axis(x)
+          : z - 0.0072 * Math.sin(48 * x) - 0.0029 * Math.sin(170 * x + 30 * z);
         const r = Math.sqrt(tear ? tear.distanceSq(z, x) : (x / length) ** 2 + (slit / width) ** 2);
         const edge = tear ? r : r + 0.068 * Math.sin(228 * x + 370 * z);
         if (open && edge < 0.93) {
@@ -214,9 +242,10 @@ export function createRug(p) {
         const ridge = Math.exp(-(((r - 1.04) / (open ? 0.39 : 0.5)) ** 2));
         const rib = Math.sin(124 * x + 49 * z) + 0.52 * Math.sin(63 * x - 117 * z);
         // Cotton gathers in a longer, softer fold than the bound kilim.
-        const crease = terry && !tear
-          ? 0.028 * Math.exp(-((slit + 0.036 + 0.012 * Math.sin(24 * x)) ** 2 / 0.00055 + 22 * x * x))
-          : 0;
+        const crease =
+          terry && !tear
+            ? 0.028 * Math.exp(-((slit + 0.036 + 0.012 * Math.sin(24 * x)) ** 2 / 0.00055 + 22 * x * x))
+            : 0;
         const lift = tear
           ? ridge * (tear.tool === 'pry' && slit > 0 ? 0.068 : (0.031 + 0.006 * rib) * tear.kick)
           : terry && !open
@@ -263,7 +292,7 @@ export function createRug(p) {
       { position, fibreRest: rest } = g.attributes;
     for (let i = 0; i < rest.count; i++) position.setY(i, rest.getY(i) + (settled?.[i] ?? 0));
     for (let w = waves.length - 1; w >= 0; w--) {
-      const { time, origin, stage, strength } = waves[w],
+      const { time, origin, stage, strength, saw } = waves[w],
         age = now - time;
       if (age >= tail) {
         waves.splice(w, 1);
@@ -272,18 +301,21 @@ export function createRug(p) {
       for (let i = 0; i < rest.count; i++) {
         const d2 = (rest.getX(i) - origin.x) ** 2 + (rest.getZ(i) - origin.z) ** 2;
         if (d2 > (0.31 * spread) ** 2) continue;
-        const t = age + 0.052 - Math.sqrt(d2) / 1.51;
+        const t = age + (saw ? 0.023 : 0.052) - Math.sqrt(d2) / (saw ? 2.7 : 1.51);
         if (t < 0) continue;
         const wave =
-          (0.021 + 0.003 * stage) *
+          ((saw ? 0.047 : 0.021) + 0.003 * stage) *
           strength *
           kick *
           lift *
           (1 - d2 / (0.31 * spread) ** 2) ** 2 *
-          Math.exp((-6 * t) / tail) *
-          Math.sin(26 * t);
+          Math.exp((-(saw ? 9 : 6) * t) / tail) *
+          Math.sin((saw ? 57 : 26) * t);
         const y = Math.max(rest.getY(i), position.getY(i) + wave);
-        position.setY(i, terry && p.study ? Math.min(y, floor + 0.054) : y);
+        position.setY(
+          i,
+          terry && p.study ? Math.min(y, floor + 0.054) : saw ? Math.min(y, rest.getY(i) + 0.104) : y,
+        );
       }
     }
     if (pinch) {

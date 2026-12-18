@@ -10,7 +10,14 @@ varying float crease;
 float clothFinish(vec3 rest,vec3 dx,vec3 dy,float wear,inout vec3 dye,inout float finish){
   vec2 uv=vec2(rest.x+.63*rest.z,rest.y-.87*rest.z);
   float pixel=max(length(dx),length(dy));
-  float comb=pulp(uv*vec2(21.,48.))-.5;
+  // The nap lies in little clumps. Sample the brushed streaks in the
+  // undeformed cloth, so they travel with a fold instead of the camera.
+  #ifdef APARTMENT
+    vec3 nap=textureLod(finishGrain,uv*vec2(2.7,3.8),max(0.,log2(pixel*2640.))).rgb-vec3(.47,.51,.51);
+    float comb=.58*nap.r+.37*nap.g+.17*nap.b;
+  #else
+    float comb=pulp(uv*vec2(21.,48.))-.5;
+  #endif
   #ifdef RUG_PILE
     vec2 pitch=vec2(260.,310.);
   #elif defined(THIN_WEAVE)
@@ -36,9 +43,12 @@ float clothFinish(vec3 rest,vec3 dx,vec3 dy,float wear,inout vec3 dye,inout floa
     loft+=pile*1.28;
     finish-=.077*pile;
   #endif
+  #ifdef APARTMENT
+    loft+=.39*nap.b*(1.-smoothstep(.0015,.004,pixel));
+  #endif
   float freeNap=(1.-crease)*(1.-wear);
-  dye*=1.-crease+freeNap*(.087*comb+.42*loft);
-  finish=clamp(finish-freeNap*(.09*comb+.14*loft),.44,1.);
+  dye*=1.-crease+freeNap*(.158*comb+.44*loft);
+  finish=clamp(finish-freeNap*(.162*comb+.15*loft),.44,1.);
   return freeNap*(.87+.54*comb+.64*loft);
 }
 void weaveScar(vec2 q,float depth,float stage,float pixel,inout vec3 color,inout float relief,inout float wear){

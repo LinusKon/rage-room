@@ -1,6 +1,8 @@
 import * as T from 'three';
 
-// The material reads one coverage layer per painted square, not a shader
+import { colors, caps, standardSpray } from './spray-kit.js';
+
+// The material reads one premultiplied RGBA layer per square, not a shader
 // loop over the entire pointer path. Adjacent panels share the same lattice.
 const size = 256,
   span = 1.6,
@@ -13,8 +15,8 @@ const cell = size / 4,
 const vertical = new T.Vector3(0, 1, 0),
   across = new T.Vector3(1, 0, 0);
 function texture(layers) {
-  const image = new T.DataArrayTexture(new Uint8Array(layers * area), size, size, layers);
-  image.format = T.RedFormat;
+  const image = new T.DataArrayTexture(new Uint8Array(4 * layers * area), size, size, layers);
+  image.format = T.RGBAFormat;
   image.magFilter = image.minFilter = T.LinearFilter;
   image.needsUpdate = true;
   return image;
@@ -25,13 +27,19 @@ function stipple(x, y) {
   return ((h ^ (h >>> 15)) >>> 0) / 4294967296;
 }
 
+// The free jet and the footprint share one cone, including at arm's length.
+export function sprayRadius(distance, cap = standardSpray.cap) {
+  const { start, slope } = caps[cap];
+  return start + slope * Math.max(0, distance - 0.42);
+}
+
 // Integrate a fixed flow along the stroke. Never connect through foreground
 // objects or across a room corner, even when the pointer travels quickly.
-export function spraySample(hit, distance, previous, seconds = 1 / 60) {
+export function spraySample(hit, distance, previous, seconds = 1 / 60, { color, cap } = standardSpray) {
   const n = hit.paintNormal ?? hit.localNormal,
     p = hit.localPoint;
   if (!n || !p || !n.lengthSq()) return;
-  const r = 0.028 + 0.069 * Math.max(0, distance - 0.42);
+  const r = sprayRadius(distance, cap);
   const wall = hit.role === 'wall' && Math.max(Math.abs(n.x), Math.abs(n.z)) > 0.9999 && !hit.cutFace;
   let x, y, plane, axis, u, sign, chart;
   if (wall) {
@@ -73,6 +81,8 @@ export function spraySample(hit, distance, previous, seconds = 1 / 60) {
   }
   const same =
     previous &&
+    previous.color === color &&
+    previous.cap === cap &&
     previous.chart === chart &&
     previous.axis === axis &&
     previous.sign === sign &&
@@ -80,8 +90,10 @@ export function spraySample(hit, distance, previous, seconds = 1 / 60) {
     Math.hypot(x - previous.x, y - previous.y) < 0.48;
   const x0 = same ? previous.x : x,
     y0 = same ? previous.y : y;
-  const dose = seconds * 26 * Math.min(2.1, (0.072 / r) ** 1.6);
-  return { axis, u, sign, plane, x, y, r, x0, y0, dose, chart };
+  // Smaller orifices lay down a line even when the wrist moves several
+  // radii per frame. A high-output cap trades coverage for more paint.
+  const dose = seconds * 26 * caps[cap].flow * Math.min(6, (0.072 / r) ** 1.21);
+  return { axis, u, sign, plane, x, y, r, x0, y0, dose, chart, color, cap };
 }
 
 export function deposit(s, prev, held, dt) {
@@ -90,6 +102,8 @@ export function deposit(s, prev, held, dt) {
   // nozzle has moved out of the core; jitter must not reset the dwell timer.
   if (
     !prev ||
+    prev.color !== s.color ||
+    prev.cap !== s.cap ||
     prev.chart !== s.chart ||
     prev.axis !== s.axis ||
     prev.sign !== s.sign ||
@@ -111,7 +125,8 @@ export function deposit(s, prev, held, dt) {
     const offset = k === 0 ? 0 : k === 1 ? -0.145 : 0.19,
       start = k === 0 ? 0 : k === 1 ? 0.16 : 0.4;
     if (t <= start) continue;
-    const length = (k === 0 ? 0.153 : k === 1 ? 0.094 : 0.064) * (0.82 + 0.37 * hash);
+    const length =
+      (k === 0 ? 0.153 : k === 1 ? 0.094 : 0.064) * (0.82 + 0.37 * hash) * Math.sqrt(caps[s.cap].flow);
     const running = (u) => Math.max(0, (u - start) / (1 - start)) ** 1.38;
     const x = held.poolX + (offset + (hash - 0.45) * 0.15) * s.r;
     const y = held.poolY - 0.16 * s.r;
@@ -209,6 +224,8 @@ export function createSpray(attach) {
       dx = x - x0,
       dy = y - y0,
       len = dx * dx + dy * dy;
+    const { r: red, g: green, b: blue } = colors[s.color],
+      { falloff } = caps[s.cap];
     const travel = Math.sqrt(len) / r;
     const flow = run ? dose : dose / Math.sqrt(1 + 2.6 * travel * travel);
     const left = Math.floor((Math.min(x, x0) - r) * scale),
@@ -229,17 +246,29 @@ export function createSpray(attach) {
           for (let a = Math.max(left, i * stride); a <= Math.min(right, (i + 1) * stride - 1); a++) {
             const u = (a + 0.5) / scale - x0,
               t = len ? T.MathUtils.clamp((u * dx + v * dy) / len, 0, 1) : 0;
-            const d = ((u - dx * t) ** 2 + (v - dy * t) ** 2 * (run ? 1 : 0.79)) / (r * r);
+            const h = (u - dx * t) / r,
+              w = (v - dy * t) / r;
+            const d = h * h + w * w * (run ? 1 : 0.79);
             if (d >= 1) continue;
             const k = base + (b - j * stride) * size + a - i * stride;
-            const noise = stipple(a, b);
-            // Most pigment lands in the central fan. Sparse large droplets
-            // survive in the halo; repeated passes build optical density.
+            // Store optical depth, not individual flecks at the atlas's 6 mm
+            // pitch. A skewed fan splits into two faint lobes outside the core.
+            // Leave headroom for pooling as the hand slows down.
             const density = run
               ? 1.5 * (1 - d)
-              : Math.exp(-8 * d) * (0.69 + 0.61 * noise) +
-                (1 - d) ** 2 * (noise > 0.943 ? 0.74 : noise > 0.79 ? 0.086 : 0.024);
-            data[k] += Math.round((255 - data[k]) * -Math.expm1(-flow * density));
+              : (0.46 + 0.14 * w * w) *
+                (1 - d) *
+                Math.exp(-falloff * d - 1.52 * h * w + 1.06 * w * (w * w - 2 * h * h)) *
+                (1 + (0.15 + 1.27 * d) * (stipple(a, b) - 0.5));
+            // Source over in the palette’s encoded space. Store premultiplied
+            // channels so bilinear filtering against empty texels keeps the hue.
+            const opacity = -Math.expm1(-flow * density),
+              keep = 1 - opacity,
+              at = k * 4;
+            data[at] = Math.round(red * opacity + data[at] * keep);
+            data[at + 1] = Math.round(green * opacity + data[at + 1] * keep);
+            data[at + 2] = Math.round(blue * opacity + data[at + 2] * keep);
+            data[at + 3] = Math.round(255 * opacity + data[at + 3] * keep);
           }
         }
         map.addLayerUpdate(layer);
@@ -248,7 +277,7 @@ export function createSpray(attach) {
   }
   function clear() {
     if (!tiles.size) return;
-    ink.value.image.data.fill(0, 0, layers * area);
+    ink.value.image.data.fill(0, 0, 4 * layers * area);
     tiles.clear();
     ink.value.clearLayerUpdates();
     layers = small = 0;

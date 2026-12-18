@@ -3,6 +3,7 @@ import { studioMaterial } from '../render/studio.js';
 import { apartmentLight, vanityMirror } from '../render/daylight.js';
 import { weaveOf } from '../textiles/textiles.js';
 import { addOvenLining } from '../physics/brittle.js';
+import { dressBedside } from './bedside.js';
 import { turnPorcelain, exposeCuts } from '../physics/porcelain.js';
 
 // Load the mesh and texture URLs only after the player enters the apartment.
@@ -19,6 +20,146 @@ async function read(name, compression) {
   if (!compression) return response.arrayBuffer();
   return new Response(response.body.pipeThrough(new DecompressionStream(compression))).arrayBuffer();
 }
+// Five curled sepals grow out of the same little socket as the stalk.
+// Fold the skirt of a closed profile, leaving the two stem rings round.
+function shapeCalyx(g, seed) {
+  const centre = g.boundingBox.getCenter(new T.Vector3());
+  const rings = [
+    [0, -2.3],
+    [2.6, -1.4],
+    [6.8, -0.19],
+    [5.4, 0.3],
+    [2.9, 0.64],
+    [1.44, 1.16],
+    [1.18, 2.73],
+    [0, 2.78],
+  ];
+  const segments = 45,
+    cap = new T.LatheGeometry(
+      rings.map(([x, y]) => new T.Vector2(x, y)),
+      segments,
+    );
+  const pos = cap.attributes.position;
+  for (let i = 0; i <= segments; i++) {
+    const angle = ((i % segments) * Math.PI * 2) / segments,
+      phase = angle + seed;
+    const tip = (0.5 + 0.5 * Math.cos(phase * 5 + 0.36 * Math.sin(3 * phase))) ** 2;
+    const reach = 0.57 + 0.54 * tip + 0.09 * Math.sin(2 * phase);
+    for (let j = 0; j < rings.length; j++) {
+      const skirt = j === 2 || j === 3,
+        [radius, height] = rings[j];
+      const r = radius * (skirt ? reach : 1),
+        lift = skirt ? tip * (0.09 + 0.33 * Math.cos(phase)) : 0;
+      const lean = Math.max(0, height - 0.81);
+      pos.setXYZ(
+        i * rings.length + j,
+        centre.x + 0.001 * (Math.sin(angle) * r + 0.24 * lean),
+        centre.y + 0.001 * (height + lift + (radius > 0 ? 0.11 * lean * Math.cos(angle) : 0)),
+        centre.z + 0.001 * (Math.cos(angle) * r - 0.17 * lean),
+      );
+    }
+  }
+  g.setAttribute('position', pos);
+  g.setAttribute('uv', cap.attributes.uv);
+  g.setIndex(cap.index);
+  g.deleteAttribute('normal');
+  g.computeVertexNormals();
+  g.computeBoundingBox();
+}
+
+// The original fruit has only six latitudes per hemisphere. Preserve the
+// measured footprint, stem and cut height, but not the polygonal silhouette.
+function shapeOrange(g, role, seed) {
+  const centre = g.boundingBox.getCenter(new T.Vector3()),
+    size = g.boundingBox.getSize(new T.Vector3());
+  const half = role === 'orange',
+    segments = 56;
+  if (role === 'pulp') {
+    // Keep the thin, separately paintable face flush with the closed half.
+    const disc = new T.CylinderGeometry(0.496, 0.5, 1, segments);
+    const height = 0.23 * size.y;
+    disc.scale(size.x, height, size.z).translate(centre.x, g.boundingBox.min.y + 0.5 * height, centre.z);
+    for (const name of ['position', 'normal', 'uv']) g.setAttribute(name, disc.attributes[name]);
+    g.setIndex(disc.index);
+    g.computeBoundingBox();
+    return;
+  }
+  if (half) centre.y = g.boundingBox.max.y;
+  const scale = new T.Vector4(2 / size.x, (half ? 1 : 2) / size.y, 2 / size.z, 0);
+  const rows = half ? 13 : 26,
+    stride = segments + 1,
+    side = (rows + 1) * stride;
+  const count = side + (half ? segments + 1 : 0);
+  const position = new T.BufferAttribute(new Float32Array(3 * count), 3);
+  const normal = new T.BufferAttribute(new Float32Array(3 * count), 3);
+  const uv = new T.BufferAttribute(new Float32Array(2 * count), 2);
+  const index = new Uint16Array((2 * rows - (half ? 0 : 2)) * segments * 3);
+  let next = 0;
+  for (let row = 0; row <= rows; row++) {
+    const polar = ((row + (half ? 13 : 0)) * Math.PI) / 26;
+    const pole = row === rows || (!half && !row),
+      r = pole ? 0 : Math.sin(polar),
+      h = Math.cos(polar);
+    const dimple = half ? 0 : 0.025 * Math.exp(-74 * r * r) * Math.max(0, h);
+    for (let col = 0; col <= segments; col++) {
+      // Exact seam positions are important: both sides of a subsequent
+      // fracture must meet even though the texture coordinates wrap.
+      const i = row * stride + col,
+        a = (2 * Math.PI * (col % segments)) / segments;
+      const x = -Math.sin(a) * r,
+        z = -Math.cos(a) * r;
+      const swell = 1 + r * (0.005 * Math.sin(3 * a + seed) + 0.008 * Math.cos(2 * a + h * 2 + seed));
+      position.setXYZ(
+        i,
+        centre.x + (x * swell) / scale.x,
+        centre.y + (h - dimple) / scale.y,
+        centre.z + (z * swell) / scale.z,
+      );
+      const slope = 1 - 148 * dimple * h;
+      normal.setXYZ(i, x * scale.x * slope, h * scale.y, z * scale.z * slope);
+      uv.setXY(i, col / segments, polar / Math.PI);
+      if (col === segments || row === rows) continue;
+      if (!pole) {
+        index[next++] = i;
+        index[next++] = i + stride;
+        index[next++] = i + 1;
+      }
+      if (row < rows - 1) {
+        index[next++] = i + 1;
+        index[next++] = i + stride;
+        index[next++] = i + stride + 1;
+      }
+    }
+  }
+  if (half) {
+    // Separate top normals, identical perimeter. A cut creates two closed
+    // volumes, not an empty shell when the painted disc is removed.
+    const middle = side + segments;
+    position.setXYZ(middle, centre.x, centre.y, centre.z);
+    normal.setXYZ(middle, 0, 1, 0);
+    uv.setXY(middle, 0.5, 0.5);
+    for (let i = 0; i < segments; i++) {
+      position.copyAt(side + i, position, i);
+      normal.setXYZ(side + i, 0, 1, 0);
+      uv.setXY(
+        side + i,
+        0.5 + 0.5 * (position.getX(i) - centre.x) * scale.x,
+        0.5 + 0.5 * (position.getZ(i) - centre.z) * scale.z,
+      );
+      index[next++] = middle;
+      index[next++] = side + i;
+      index[next++] = side + ((i + 1) % segments);
+    }
+  }
+  g.setAttribute('position', position);
+  g.setAttribute('normal', normal);
+  g.setAttribute('uv', uv);
+  g.setIndex(new T.BufferAttribute(index, 1));
+  g.normalizeNormals();
+  g.computeBoundingBox();
+  return { centre, scale };
+}
+
 function geometry(p, data) {
   const g = new T.BufferGeometry();
   const stream = new T.InterleavedBuffer(new Float32Array(data, p.offset, p.vertices * 8), 8);
@@ -138,6 +279,8 @@ export async function loadApartment(colors) {
   const workwear = new URL('../../content/apartment/workwear.webp', import.meta.url).href;
   const patina = new URL('../../content/apartment/patina.webp', import.meta.url).href;
   const relief = new URL('../../content/apartment/contact-relief.webp', import.meta.url).href;
+  const grain = new URL('../../content/apartment/grain.webp', import.meta.url).href;
+  textures.set(grain, T.NoColorSpace);
   textures.set(patina, T.NoColorSpace);
   textures.set(relief, T.NoColorSpace);
   for (const p of source) {
@@ -156,7 +299,7 @@ export async function loadApartment(colors) {
     ...Array.from(buffers.keys(), async (file) => buffers.set(file, await read(file, compression))),
     ...Array.from(textures, async ([name, space]) => {
       const map = await loader.loadAsync(
-        name === workwear || name === patina || name === relief ? name : url(name),
+        name === workwear || name === patina || name === relief || name === grain ? name : url(name),
       );
       map.flipY = false;
       map.wrapS = map.wrapT = T.RepeatWrapping;
@@ -173,7 +316,8 @@ export async function loadApartment(colors) {
     slots = new Map(),
     regions = [],
     parts = [],
-    view = [];
+    view = [],
+    fruit = new Map();
   let mirror;
   for (const p of source)
     if (!p.shard && p.profile !== 'exterior' && p.profile !== 'instrument' && !objects.has(p.object))
@@ -274,6 +418,15 @@ export async function loadApartment(colors) {
       g.setAttribute('fibreRest', g.attributes.position);
       shadeFolds(g);
     }
+    if (role === 'calyx') {
+      shapeCalyx(g, p.part);
+      color.setHex(0x786329);
+    }
+    const citrus = p.study === 'citrus' && role !== 'calyx';
+    if (citrus) {
+      const shape = shapeOrange(g, role, p.part);
+      if (shape) fruit.set(id, shape);
+    }
     const coat = !!p.study && role === 'wall';
     const porcelain = p.kind === 'ceramic' && profile === 'prop' && p.roughness < 0.4;
     const banded = role === 'vase' || role === 'mug' || role === 'mugHandle';
@@ -296,7 +449,12 @@ export async function loadApartment(colors) {
               : role === 'bathTowel' || role === 'foldedTowel' || role === 'faceCloth' || role === 'bathMat'
                 ? 'LOOP_PILE'
                 : '';
+    const ply =
+      kind === 'wood' &&
+      (role === 'board' || role === 'shelf') &&
+      ['dresser', 'shoe-rack', 'cupboard'].includes(p.study);
     const finish = [
+      ply,
       p.texture,
       p.relief,
       ...p.color,
@@ -313,7 +471,7 @@ export async function loadApartment(colors) {
       porcelain,
       banded,
       plant,
-      turnedMetal ? p.part : 0,
+      turnedMetal || citrus ? p.part : 0,
       wet,
       detail,
     ].join('/');
@@ -328,6 +486,7 @@ export async function loadApartment(colors) {
       mat.normalScale.set(0.8, -0.8);
       mat.defines.APARTMENT = 1;
       if (detail) mat.defines[detail] = 1;
+      if (citrus) mat.defines.CITRUS = 1;
       if (plant === 'fabric') mat.defines.WAX_LEAF = 1;
       if (plant === 'wood') mat.defines.BARK = 1;
       if (plant === 'stone') mat.defines.POTTING_SOIL = 1;
@@ -347,6 +506,7 @@ export async function loadApartment(colors) {
       }
       if (role === 'mirror') mat.defines.WALL_MIRROR = 1;
       if (parquet) mat.defines.PARQUET = 1;
+      if (ply) mat.defines.PLY_EDGE = 1;
       if (weave) mat.defines.SOFT_WEAVE = 1;
       if (quilt) mat.defines.QUILT_GRID = 1;
       if (weave === 'down') mat.defines.DOWN_FILL = 1;
@@ -383,7 +543,7 @@ export async function loadApartment(colors) {
       id,
       role,
       kind,
-      stockKind: p.kind,
+      stockKind: citrus ? 'citrus' : p.kind,
       profile,
       bay: p.bay,
       partition,
@@ -429,6 +589,14 @@ export async function loadApartment(colors) {
     'oatBowl',
   ]);
   for (const [index, { material, geometry }] of pieces) {
+    if (material.defines.CITRUS) {
+      // A pre-cut half and its thin coloured face share one radial pattern.
+      const { id, role } = parts[index - 1],
+        { centre, scale } = fruit.get(id);
+      if (role === 'pulp') scale.w = index;
+      material.userData.centre = centre;
+      material.userData.citrusShape = scale;
+    }
     if (!material.defines.FIRED_GLAZE && !material.defines.PLANTER && !material.defines.OPEN_CRUMB) continue;
     const { role } = parts[index - 1],
       smooth = turned.has(role) || !!material.defines.PLANTER;
@@ -437,6 +605,7 @@ export async function loadApartment(colors) {
     if (cuts) exposeCuts(geometry, cuts, smooth);
   }
   addOvenLining(parts, pieces, fragments);
+  dressBedside(parts, pieces, fragments, regions, layout.placed, key);
   const light = apartmentLight(model, layout.box);
   for (const { material } of scenery) material.onBeforeCompile = light.shade;
   function material(source, shared, helpers) {
@@ -445,7 +614,9 @@ export async function loadApartment(colors) {
     mat.onBeforeCompile = (shader) => {
       base(shader);
       light.shade(shader);
+      shader.uniforms.finishGrain = { value: textures.get(grain) };
       if (source.userData.centre) shader.uniforms.finishCentre = { value: source.userData.centre };
+      if (source.userData.citrusShape) shader.uniforms.citrusShape = { value: source.userData.citrusShape };
       if (mat.defines.CELADON || mat.defines.TERRAZZO || mat.defines.WATER_SCALE)
         shader.uniforms.patinaMap = { value: textures.get(patina) };
       if (mat.defines.LOOP_PILE || mat.defines.OPEN_CRUMB || mat.defines.TOUCH_GLASS)

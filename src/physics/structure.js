@@ -30,6 +30,58 @@ const density = {
 const maxExtra = 192;
 const glazed = (p) => p.role === 'window' || p.role === 'showerScreen';
 
+// Trace teeth along the bar, not just at the projection of a member's
+// centre. On a grazing stroke only the last few centimetres may cross it.
+// Stop at the next tier, and never propagate through a different assembly.
+function crossMembers(batch, p, hit, release) {
+  if (!hit.kerf || !hit.localNormal || p.kind !== 'wood' || p.free || !release.has(p) || batch.length === 1)
+    return;
+  const depth = hit.localNormal.clone().transformDirection(p.mesh.matrix).negate();
+  const ray = new T.Raycaster(new T.Vector3(), depth, 0, 0.205),
+    hits = [];
+  const slatted = p.study === 'shoe-rack' || p.study === 'bed';
+  const steps = slatted ? 18 : 14,
+    limit = slatted ? 5 : 2;
+  let cuts;
+  for (const q of batch) {
+    if (
+      q.kind !== 'wood' ||
+      q.loose ||
+      q.free ||
+      q.shards ||
+      release.has(q) ||
+      q.box.distanceToPoint(hit.point) > 0.29
+    )
+      continue;
+    const { x, y, z } = q.size;
+    if (Math.min(Math.max(x, y), Math.max(y, z), Math.max(z, x)) > 0.12) continue;
+    q.mesh.updateMatrixWorld();
+    // Start at the strike. Narrow rails between two slats still need a real
+    // triangle intersection; the bounding box is only a rejection test.
+    for (let i = 0; i <= 2 * steps; i++) {
+      const along = (i & 1 ? i + 1 : -i) * 0.006;
+      ray.ray.origin.copy(hit.point).addScaledVector(hit.kerf, along).addScaledVector(depth, -0.023);
+      if (!ray.ray.intersectsBox(q.box)) continue;
+      hits.length = 0;
+      ray.intersectObject(q.mesh, false, hits);
+      if (!hits.length) continue;
+      const { point, face } = hits[0];
+      (cuts ??= new Map()).set(q, {
+        ...hit,
+        piece: q.index,
+        role: q.role,
+        point,
+        localNormal: face.normal,
+        localPoint: point.clone().applyMatrix4(q.mesh.matrixWorld.clone().invert()),
+      });
+      release.add(q);
+      break;
+    }
+    if (cuts?.size === limit) break;
+  }
+  return cuts;
+}
+
 // Bound checks alone pick the wrong cell at overlapping tips. Compare the
 // actual surfaces, in the same rest coordinates used by subsequent picks.
 const face = new T.Triangle(),
@@ -247,7 +299,11 @@ export function createStructure(scene, room, chips, audio, camera) {
   const paneBudget = parts.reduce(
     (n, p) =>
       n +
-      (p?.apartment && glazed(p) ? paneLimit - 1 : p?.role === 'toilet' && p.cuts ? p.cuts.length - 1 : 0),
+      (p?.apartment && glazed(p)
+        ? paneLimit - 1
+        : (p?.role === 'toilet' || p?.role === 'lens') && p.cuts
+          ? p.cuts.length - 1
+          : 0),
     0,
   );
   const shadows = shadowPool(
@@ -459,8 +515,8 @@ export function createStructure(scene, room, chips, audio, camera) {
   room.devices?.bind?.(chips);
   const landing = room.scenery?.length ? createLanding(room, chips, motion) : null;
   room.landing = landing;
-  // A framed screen or a lamp is not a loose vessel. Keep one target per intact prop,
-  // even when the scan was cut into many pieces or is falling as one compound body.
+  // One contact target per intact vessel or folded frame. A TV only listens
+  // on the actual front sheet, not the housing, bezel or nearby wall.
   const impacts = new Map(),
     normal = new T.Vector3(),
     contact = new T.Vector3();
@@ -470,12 +526,14 @@ export function createStructure(scene, room, chips, audio, camera) {
   for (const batch of byId.values()) {
     const p = batch[0];
     if (
-      p.profile === 'prop' &&
-      (p.kind === 'glass' || p.kind === 'ceramic') &&
-      batch.every((q) => q.kind === p.kind)
+      p.study === 'glasses' ||
+      (p.profile === 'prop' &&
+        (p.kind === 'glass' || p.kind === 'ceramic') &&
+        batch.every((q) => q.kind === p.kind))
     )
       fragile.push(batch);
     for (const part of batch) {
+      if (part.study === 'tv' && part.kind === 'screen' && room.devices) fragile.push([part]);
       if (!part.drape) fixedKinds.set(part.handle, part.kind);
       if (!part.apartment || !part.cuts) continue;
       // Cook the high-resolution glazed cells once. Only the compact hull
@@ -507,7 +565,9 @@ export function createStructure(scene, room, chips, audio, camera) {
     for (const batch of fragile) {
       const first = batch[0];
       if (batch.some(vesselBroken)) continue;
-      const free = motion.handleOf(first.id);
+      const free = motion.handleOf(first.id),
+        display = first.kind === 'screen';
+      if ((display && free !== undefined) || (first.study === 'glasses' && free === undefined)) continue;
       for (const part of batch) {
         if (part.loose) continue;
         const body = world.getRigidBody(free ?? part.handle);
@@ -529,13 +589,17 @@ export function createStructure(scene, room, chips, audio, camera) {
             if (!flipped) normal.negate();
             const speed = (otherSpeed?.dot(normal) ?? 0) - (own?.dot(normal) ?? 0);
             if (
-              speed < (first.kind === 'glass' ? 2.15 : 2.55) ||
+              speed < (display ? 3.25 : first.kind === 'glass' ? 2.15 : 2.55) ||
               speed <= (impacts.get(first.id)?.speed ?? 0)
             )
               return;
             const after = (b ? normal.dot(b.linvel(velocity)) : 0) - normal.dot(body.linvel(velocity));
             // Ignore speculative contacts, grazes and impacts with negligible energy.
-            if (after > speed * 0.6 || speed * speed < 0.12 * (body.invMass() + (b?.invMass() ?? 0))) return;
+            if (
+              after > speed * 0.6 ||
+              speed * speed < (display ? 1.1 : 0.12) * (body.invMass() + (b?.invMass() ?? 0))
+            )
+              return;
             m.solverContactPoint(0, contact);
             impacts.set(first.id, { part, at: contact.clone(), normal: normal.clone(), speed });
           });
@@ -761,7 +825,7 @@ export function createStructure(scene, room, chips, audio, camera) {
     if (
       secondary ||
       oak ||
-      (intact && (glazed(p) || p.role === 'toilet' || hit.deviceCuts?.has(p) || masonry))
+      (intact && (glazed(p) || p.role === 'toilet' || p.role === 'lens' || hit.deviceCuts?.has(p) || masonry))
     )
       glazing += chunks.length - 1;
     const localBreach = oak || masonry || (intact && glazed(p) && hit.tool === 'drill');
@@ -993,6 +1057,17 @@ export function createStructure(scene, room, chips, audio, camera) {
       b.setAngvel(spin.crossVectors(normal, lever).multiplyScalar(83).clampLength(0, 9), true);
       return;
     }
+    if (p.stockKind === 'citrus' && !direct && !inherited) {
+      // The blade parts a wet wedge; only the light shavings follow the
+      // return chain. Roll each piece away from the uncut fruit's axis.
+      normal.subVectors(com, parts[p.index].center).normalize();
+      const speed = (hit.tool === 'mallet' ? 1.36 : hit.tool === 'drill' ? 0.23 : 0.72) * gain;
+      const carry = hit.tool === 'saw' ? 0.31 : -0.15;
+      impulse.set(normal.x + carry * nx, 0.27 + 0.59 * normal.y, normal.z + carry * nz).multiplyScalar(speed);
+      b.setLinvel(impulse, true);
+      b.setAngvel(spin.set(normal.z, rng() * 0.68 - 0.34, -normal.x).multiplyScalar(speed * 12), true);
+      return;
+    }
     if (glazed(p) && !direct && !inherited) {
       // Small tips carry the strike. Large panes rock about the contact arm
       // and fall under their own weight instead of spinning like glitter.
@@ -1023,9 +1098,18 @@ export function createStructure(scene, room, chips, audio, camera) {
       lever.subVectors(com, hit.point);
       const heavy = hit.tool === 'mallet',
         spread = 1 / (1 + 2.5 * lever.length());
-      impulse.copy(lever).setLength(heavy ? 1.44 : hit.tool === 'saw' ? 0.43 : 0.12);
-      const push = heavy ? 4.1 : hit.tool === 'saw' ? 0.64 : hit.tool === 'pry' ? -0.8 : 0.27;
-      impulse.addScaledVector(hit.inward ?? normal.set(-nx, 0, -nz), push * spread);
+      const saw = hit.tool === 'saw',
+        bite = saw ? Math.min(2.55, 1.96 / (0.56 + Math.sqrt(mass))) : 0;
+      impulse.copy(lever).setLength(heavy ? 1.44 : saw ? 0.72 + 0.63 * bite : 0.12);
+      if (saw) {
+        // Light offcuts ride up the return chain. The heavy end folds away.
+        impulse.addScaledVector(normal.set(nx - 0.23 * nz, 0.68, nz + 0.23 * nx), bite * spread);
+        impulse.y -= 0.36 * (1 - Math.min(1, bite));
+      } else
+        impulse.addScaledVector(
+          hit.inward ?? normal.set(-nx, 0, -nz),
+          (heavy ? 4.1 : hit.tool === 'pry' ? -0.8 : 0.27) * spread,
+        );
       if (hit.tool === 'pry') impulse.y += 0.82;
       lever
         .negate()
@@ -1144,18 +1228,19 @@ export function createStructure(scene, room, chips, audio, camera) {
     const total = p.shards.length,
       gone = total - held.length;
     const heavy = hit.tool === 'mallet',
-      end = gone >= Math.ceil(total * 0.4) || (heavy && gone > 0);
-    const fraction = heavy
-      ? 0.34
-      : hit.tool === 'saw'
-        ? 0.24
-        : hit.tool === 'drill'
-          ? 0.06
-          : hit.tool === 'pry'
-            ? 0.18
-            : gone
-              ? 0.28
-              : 0.13;
+      end = gone >= Math.ceil(total * 0.4) || ((heavy || hit.tool === 'saw') && gone > 0);
+    const fraction =
+      hit.tool === 'saw'
+        ? 0.38
+        : heavy
+          ? 0.34
+          : hit.tool === 'drill'
+            ? 0.06
+            : hit.tool === 'pry'
+              ? 0.18
+              : gone
+                ? 0.28
+                : 0.13;
     const count = end ? held.length : Math.min(held.length - 1, Math.ceil(total * fraction));
     for (let i = 0; i < count; i++) kick(held[i].leaf, hit, rng, false);
     hit.broken = count;
@@ -1175,8 +1260,14 @@ export function createStructure(scene, room, chips, audio, camera) {
     room.refresh();
   }
   function strike(hit) {
-    const p = parts[hit.piece],
+    const target = parts[hit.piece],
       rng = createRng(hit.seed + 517);
+    // A cut half has a thin, individually paintable pulp skin. Carry the
+    // same stroke through the solid below it, not a flying cardboard disc.
+    const p =
+      target.role === 'pulp' && !target.loose
+        ? (byId.get(target.id).find((q) => q.role === 'orange' && !q.loose) ?? target)
+        : target;
     hit.motion = p.motion;
     hit.study = p.study;
     const { tool } = hit,
@@ -1193,11 +1284,19 @@ export function createStructure(scene, room, chips, audio, camera) {
       return;
     }
     // A partial cut leaves swarf but cannot trip a mechanism or a circuit.
-    if (precise && !(hit.pressure >= motorThreshold(tool, p.kind))) {
+    if (precise && !(hit.pressure >= motorThreshold(tool, p.kind, p.study))) {
       hit.broken = 0;
       hit.scatter = saw ? 3 : 1;
       hit.effect = saw ? 'Kerf deepened' : 'Bore deepened';
       return;
+    }
+    if (saw && p.apartment && !p.loose && !p.free && motion.rake(p, hit)) {
+      room.refresh();
+      if (p.study === 'glasses' && p.free) {
+        hit.effect = 'Glasses flung clear';
+        hit.broken = hit.scatter = 0;
+        return;
+      }
     }
     if (
       drill &&
@@ -1384,8 +1483,16 @@ export function createStructure(scene, room, chips, audio, camera) {
     }
     const batch = byId.get(p.id);
     const bonded = p.study && !device ? masonryRelease(p, hit, batch) : undefined;
-    const brittle =
-      p.study && !device && !bonded && !precise && !pry ? brittleRelease(p, hit, batch) : undefined;
+    const spectacles = p.study === 'glasses' && !precise && !pry;
+    const brittle = spectacles
+      ? new Set(batch.filter((q) => !q.loose))
+      : p.study && !device && !bonded && !precise && !pry
+        ? brittleRelease(p, hit, batch)
+        : undefined;
+    if (spectacles) {
+      hit.effect = 'Frames snapped · lenses shattered';
+      hit.scatter = 8;
+    }
     if (hit.ovenDelay) waves.schedule(p, hit);
     if (brittle && p.role === 'ovenPane' && !hit.ovenDrop) mechanisms.strike(p, hit);
     const mechanism =
@@ -1415,12 +1522,12 @@ export function createStructure(scene, room, chips, audio, camera) {
       }
       if (p.role === 'orange' || p.role === 'pulp') {
         for (const q of batch) if (!q.loose) release.add(q);
-        hit.consumed = release;
+        hit.consume = batch.find((q) => q.role === 'pulp');
       }
       if (p.study === 'citrus' && p.role !== 'calyx') {
         hit.scatter = 0;
         hit.effect = 'Peel torn · juice spilled';
-        hit.spill = { kind: 'peel', origin: hit.point };
+        hit.spill = { kind: p.role === 'orange' ? 'pulp' : 'peel', origin: hit.point };
       } else if (p.study === 'plant') {
         for (const q of release)
           if (q.stockKind === 'stone') {
@@ -1446,6 +1553,7 @@ export function createStructure(scene, room, chips, audio, camera) {
         }
       }
     }
+    const crossed = saw && p.apartment ? crossMembers(batch, p, hit, release) : null;
     landing?.detach(release);
     mechanisms.detach(release);
     if (pane && !release.size && !cracks.has(p)) {
@@ -1494,7 +1602,7 @@ export function createStructure(scene, room, chips, audio, camera) {
         return;
       }
       motion.detach(item, release);
-      if (item === hit.consume || hit.consumed?.has(item)) {
+      if (item === hit.consume) {
         // The debris pool owns every loose card or swab. An empty split
         // participates in normal rewind without a second, solid stack.
         chips.world.getRigidBody(item.handle).setEnabled(false);
@@ -1508,7 +1616,11 @@ export function createStructure(scene, room, chips, audio, camera) {
       let n = 0;
       const cuts = hit.deviceCuts?.get(item);
       const hinged = item.study && ['cupboard', 'door', 'ovenDoor'].includes(item.role);
-      if (direct && hit.localOak) n = divide(item, hit, rng, item.cuts.length);
+      if (spectacles && item.role === 'lens' && item.cuts) n = divide(item, hit, rng, item.cuts.length);
+      else if (budget && crossed?.has(item)) {
+        n = divide(item, crossed.get(item), rng, 2);
+        if (n) budget -= n - 1;
+      } else if (direct && hit.localOak) n = divide(item, hit, rng, item.cuts.length);
       else if (cuts || (direct && hit.masonryRadius !== undefined)) {
         n = divide(
           item,
@@ -1533,7 +1645,7 @@ export function createStructure(scene, room, chips, audio, camera) {
       }
       if (n || item.shards) {
         hit.broken += n - 1;
-        if (direct && saw) hit.effect = 'Sawn through';
+        if (direct && saw && p.study !== 'citrus') hit.effect = 'Sawn through';
         if (direct && drill) hit.effect = 'Drilled through';
       } else kick(item, hit, rng, direct);
     }
@@ -1578,19 +1690,36 @@ export function createStructure(scene, room, chips, audio, camera) {
           : Math.min(14, 2 + hit.stage * 3);
     }
     if (pry || drill) hit.scatter = release.size ? 3 : 1;
-    else if (saw) hit.scatter = 7;
+    else if (saw)
+      hit.scatter = p.weave
+        ? hit.filling
+          ? 16
+          : 8
+        : p.kind === 'wood'
+          ? crossed
+            ? 24
+            : 17
+          : p.kind === 'glass' || p.kind === 'ceramic'
+            ? 13
+            : p.kind === 'metal'
+              ? 6
+              : 9;
     if (p.profile === 'lamp' && hit.electric) hit.scatter = 32;
     if (dent || mechanism || release.size || dismounted) room.refresh();
   }
   function shatter({ part, at, normal, speed }, now) {
     const batch = byId.get(part.id);
-    if (batch.some(vesselBroken)) return;
-    const p = part.free
-      ? batch.reduce(
-          (a, b) => (!b.loose && b.box.distanceToPoint(at) < a.box.distanceToPoint(at) ? b : a),
-          part,
-        )
-      : part;
+    const display = part.kind === 'screen';
+    if (display ? part.loose || part.free : batch.some(vesselBroken)) return;
+    const p =
+      part.study === 'glasses'
+        ? (batch.find((q) => q.role === 'lens') ?? part)
+        : part.free
+          ? batch.reduce(
+              (a, b) => (!b.loose && b.box.distanceToPoint(at) < a.box.distanceToPoint(at) ? b : a),
+              part,
+            )
+          : part;
     const length = Math.hypot(normal.x, normal.z);
     const inverse = p.fit.clone().invert();
     const hit = {
@@ -1610,7 +1739,18 @@ export function createStructure(scene, room, chips, audio, camera) {
       nx: length > 0.01 ? normal.x / length : 0,
       nz: length > 0.01 ? normal.z / length : 1,
     };
+    if (display) {
+      hit.tool = 'impact';
+      hit.stage = 1;
+      hit.unmapped = true;
+      hit.electric = false;
+      hit.label = p.label;
+      hit.localNormal.negate();
+      room.devices.contact(hit);
+      if (!hit.film) return;
+    }
     strike(hit);
+    if (display) room.onImpact?.(hit, now);
     chips.emit(hit, now);
     audio?.impact(hit);
   }

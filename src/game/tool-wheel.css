@@ -1,8 +1,14 @@
 /* Park the tool opposite Pause, clear of both thumbs and the sight line. */
-#tool-toggle {
+#tool-dock {
   position: absolute;
   top: max(14px, env(safe-area-inset-top));
   left: max(14px, env(safe-area-inset-left));
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+#tool-toggle,
+#spray-toggle {
   display: flex;
   align-items: center;
   gap: 7px;
@@ -20,7 +26,7 @@
     inset 0 1px 1px #ffffff24,
     0 3px 14px #0002;
 }
-#tool-toggle kbd {
+#tool-dock kbd {
   display: grid;
   place-items: center;
   width: 25px;
@@ -35,20 +41,19 @@
   height: 23px;
   color: #ffd798;
 }
-#tool-toggle:hover,
-#tool-toggle:focus-visible {
+#tool-dock button:is(:hover, :focus-visible) {
   background-color: #15100de0;
   border-color: #ffffff9e;
 }
 @media (any-pointer: coarse), (hover: none) {
-  #tool-toggle {
+  #tool-dock button {
     min-height: 46px;
     padding-left: 10px;
   }
 }
-.game[data-state]:not([data-state='running']) #tool-toggle,
-.game figure:not(.walking) #tool-toggle,
-.choosing-tool #tool-toggle,
+.game[data-state]:not([data-state='running']) #tool-dock,
+.game figure:not(.walking) #tool-dock,
+.choosing-tool #tool-dock,
 .game figure.choosing-tool:after {
   display: none;
 }
@@ -150,10 +155,6 @@
 #tool-needle {
   pointer-events: none;
 }
-#tool-wheel.relative,
-#tool-wheel.relative * {
-  cursor: none;
-}
 
 #tool-wheel .tool-hub {
   position: absolute;
@@ -214,5 +215,162 @@
 @media (prefers-reduced-motion: reduce) {
   #tool-wheel .tool-dial {
     animation: none;
+  }
+}
+
+#spray-toggle i {
+  width: 19px;
+  height: 19px;
+  background: var(--pigment);
+  border-radius: 50%;
+  box-shadow:
+    0 0 0 1px #fff9,
+    inset 0 2px 4px #0002;
+}
+#tool-wheel #spray-dial {
+  --dial: min(524px, 94vmin);
+  color: #fff;
+  background: linear-gradient(158deg, #26262cde, #0d0d10e8), #13131852;
+  box-shadow:
+    0 12px 55px #0007,
+    inset 0 0 0 1px #fff4;
+}
+@supports (height: 1dvh) {
+  #tool-wheel #spray-dial {
+    --dial: min(524px, 94vw, 94dvh);
+  }
+}
+#spray-dial > svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  stroke: none;
+}
+#spray-dial [role='listbox'] {
+  outline: none;
+}
+#spray-dial [role='option'] {
+  cursor: pointer;
+  stroke-linejoin: round;
+}
+#spray-dial [role='option'] > g {
+  pointer-events: none;
+}
+.paint-chip {
+  stroke: #ffffff32;
+  stroke-width: 1.5;
+}
+.paint-key {
+  fill: #ffffff0d;
+  stroke: #ffffff26;
+  stroke-width: 1;
+}
+#spray-dial [role='option'].pointed > path {
+  stroke: #fff;
+  stroke-width: 2.8;
+}
+#spray-dial [aria-selected='true'] .paint-key {
+  fill: #ffffff29;
+  stroke: #ffffffc9;
+  stroke-width: 2;
+}
+#spray-dial .paint-check {
+  display: none;
+  fill: #111216cb;
+  stroke: white;
+  stroke-width: 1.3;
+}
+#spray-dial [aria-selected='true'] .paint-check {
+  display: block;
+}
+#spray-dial .paint-check path {
+  fill: none;
+  stroke-width: 2.7;
+  stroke-linecap: round;
+}
+#spray-caps text {
+  fill: #fff;
+  font-size: 15px;
+  font-weight: 550;
+  letter-spacing: -0.03em;
+}
+#spray-caps .cap-line {
+  fill: none;
+  stroke: var(--pigment);
+  stroke-linecap: round;
+}
+#spray-dial [role='listbox']:focus-visible [aria-selected='true'] > path {
+  stroke: white;
+  stroke-width: 3.5;
+}
+#spray-done {
+  position: absolute;
+  inset: 32.6%;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  background: radial-gradient(ellipse at top, #25252a, #121216);
+  border-radius: 50%;
+  color: #fff;
+  cursor: pointer;
+  font-size: calc(var(--dial) * 0.043);
+  line-height: 1;
+  white-space: nowrap;
+  border: 1px solid #ffffff38;
+  box-shadow: inset 0 0 0 3px #171619;
+}
+#spray-done > svg {
+  width: 1.74em;
+  height: 0.85em;
+  margin: 0 0 0.56em;
+  stroke: none;
+}
+#spray-done strong {
+  font-weight: 600;
+  letter-spacing: -0.05em;
+}
+#spray-done span {
+  margin-top: 0.35em;
+  opacity: 0.74;
+  font-size: 0.72em;
+  letter-spacing: -0.02em;
+}
+#spray-done small {
+  display: flex;
+  align-items: center;
+  gap: 0.56em;
+  border-radius: 2em;
+  background: #fff2;
+  padding: 0.52em 0.91em;
+  font-size: 0.65em;
+  line-height: 1.14;
+  font-weight: 550;
+  margin-top: 1.02em;
+}
+#spray-done.pointed small,
+#spray-done:focus-visible small {
+  background: #fff;
+  color: #131315;
+}
+#tool-wheel.relative,
+#tool-wheel.relative * {
+  cursor: none;
+}
+@media (any-pointer: coarse), (hover: none) {
+  #tool-dock kbd {
+    display: none;
+  }
+  #spray-done small {
+    font-size: 0.77em;
+  }
+}
+@media (max-width: 410px) {
+  #tool-toggle span {
+    display: none;
+  }
+  #tool-dock #tool-toggle {
+    padding-right: 11px;
   }
 }

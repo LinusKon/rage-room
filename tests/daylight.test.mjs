@@ -206,6 +206,30 @@ test('removing a blocker, folding in place and replacing fabric with wood update
   assert.equal(shade(), 255);
 });
 
+test('a local shadow update matches a full solve at all three windows and under the furniture', () => {
+  const live = field(),
+    wall = panel(0.04, 1.35, 1.82, 0.25, 0.85, -2.7),
+    plank = panel(0.45, 0.045, 0.28, 0, 0, 0);
+  plank.userData.part = { loose: true, kind: 'fabric' };
+  live.update([wall]);
+  for (const [x, y, z] of [
+    [-2.12, 1.25, -4.38],
+    [0.41, 0.62, 5.54],
+    [0.58, 0.7, 5.46],
+    [2.12, 2.63, 8.66],
+  ]) {
+    plank.matrix.makeRotationZ(y).setPosition(x, y, z);
+    const fresh = field();
+    fresh.update([wall, plank]);
+    live.update([wall, plank]);
+    assert.ok(Buffer.compare(live.map.image.data, fresh.map.image.data) === 0);
+  }
+  const original = field();
+  original.update([wall]);
+  live.update([wall]);
+  assert.ok(Buffer.compare(live.map.image.data, original.map.image.data) === 0);
+});
+
 test('a partition blocks the distant window, not the near one; glass transmits light', () => {
   const { at, update } = field(),
     wall = panel(4.4, 2.74, 0.16, 0, 1.37, 0.93);

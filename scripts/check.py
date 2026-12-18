@@ -62,19 +62,23 @@ def validate(site):
                 size = len(mesh.read(length + 1))
         require(size == length, f'Invalid apartment chunk length: {filename}')
         required.update(matches)
+    movies = [p for p in sizes if p.endswith('.webm')]
+    require(len(movies) == 1 and re.fullmatch(r'assets/flight-[\w-]{8}\.webm', movies[0], re.ASCII) and
+            sizes[movies[0]] < 4_000_000, 'Expected a single menu loop under 4 MB')
     require(required <= sizes.keys(), f'Missing files: {sorted(required - sizes.keys())}')
     for name in sizes.keys() - required:
-        require(re.fullmatch(r'assets/[\w-]+-[\w-]{8}\.(?:js|css|webp|wav|mp3)', name, re.ASCII),
+        require(re.fullmatch(r'assets/[\w-]+-[\w-]{8}\.(?:js|css|webp|wav|mp3|webm)', name, re.ASCII),
                 'Unexpected file outside the public build allowlist')
     # Also catch lazy audio, scenery and chunk references that one playthrough cannot exercise.
     for name in sizes:
         if name.endswith(('.js', '.css', '.html')):
             text = (site / name).read_text(encoding='utf-8')
             require('sourceMappingURL=' not in text, 'Unexpected source map')
-            for asset in re.findall(r'''["'](?:\./)?(?:assets/)?([\w-]+-[\w-]{8}\.(?:js|css|webp|wav|mp3|jpg|png|bin|json))["']''', text, re.ASCII):
+            for asset in re.findall(r'''["'](?:\./)?(?:assets/)?([\w-]+-[\w-]{8}\.(?:js|css|webp|wav|mp3|webm|jpg|png|bin|json))["']''', text, re.ASCII):
                 require('assets/' + asset in sizes, f'Missing linked asset: {asset}')
     require(sizes['share.jpg'] < 5_000_000, 'X preview exceeds 5 MB')
     print(f'{len(sizes)} files · {total:,} bytes · {TITLE}')
+    return sum(1 for p in manifest['pieces'] if not p['shard'] and p['profile'] not in ('instrument', 'exterior'))
 
 
 class PreviewServer(ThreadingHTTPServer):
@@ -90,14 +94,25 @@ class Handler(SimpleHTTPRequestHandler):
 def check_title(page):
     require(page.title() == TITLE and page.locator('#room-name').inner_text().strip() == TITLE, 'Wrong game title')
     require(page.locator('#quick-play').is_visible(), 'Play button missing')
-    require(not page.locator('video, #all-rooms, #rooms, #open-room, #room-file, #current-room, '
+    require(page.locator('video').count() == 1 and page.evaluate("""() => {
+        const clip = document.querySelector('#stage[aria-hidden=true] video');
+        return clip && clip.loop && clip.muted && clip.playsInline && !clip.controls;
+    }"""), 'Expected only a muted, inline menu background')
+    # Don't navigate away or remove the video while Chromium is still fetching it.
+    page.wait_for_function("""() => {
+        const clip = document.querySelector('#stage video');
+        return !clip.hidden && !clip.paused && clip.currentTime > 0 && clip.buffered.length &&
+               clip.buffered.end(clip.buffered.length - 1) >= clip.duration - 0.1;
+    }""")
+    require(not page.locator('#all-rooms, #rooms, #open-room, #room-file, #current-room, '
                              '#prev-room, #next-room, [data-world], input[type=file]').count(),
-            'Unexpected intro, level selection or import')
+            'Unexpected level selection or import')
 
 
-def exercise_room(page, screenshot=None):
+def exercise_room(page, packed_parts, screenshot=None):
     state = page.evaluate('window.__rage()')
-    require(state['state'] == 'running' and state['mode'] == 'walk' and state['parts'] == 3206,
+    require(state['state'] == 'running' and state['mode'] == 'walk' and state['packedParts'] == packed_parts
+            and state['parts'] >= packed_parts,
             'The full apartment did not start')
     require(not page.evaluate('!!document.fullscreenElement'), 'Starting the game forced fullscreen')
     require(page.title() == TITLE and page.locator('#world-name').text_content() == TITLE, 'Wrong room title')
@@ -106,6 +121,17 @@ def exercise_room(page, screenshot=None):
 
     # Use the picker only to find the angle of a reachable surface. All interactions are real inputs.
     page.clock.fast_forward(100)
+    page.keyboard.press('Space')
+    for _ in range(3):
+        page.clock.fast_forward(100)
+    require(page.evaluate('__rage().feet[1]') > state['feet'][1] + .25, 'Space did not lift the player')
+    for _ in range(7):
+        page.clock.fast_forward(100)
+    landed = page.evaluate('__rage()')
+    require(landed['feet'] == state['feet'] and not landed['hits'], 'Jump moved the player or fired a tool')
+    # Under pointer lock the trip from Play to the mouse origin also turns
+    # the camera. Establish that origin before measuring any relative angle.
+    page.mouse.move(640, 400)
     for _ in range(6):
         page.keyboard.down('w')
         for _ in range(3):
@@ -135,14 +161,14 @@ def exercise_room(page, screenshot=None):
     require(aim, 'Apartment: no target within reach')
     require(math.dist(state['feet'], page.evaluate('__rage().feet')) > .02, 'Apartment: cannot walk')
     # With pointer lock, moving alone aims and a click is already a strike.
-    page.mouse.move(640, 400)
     drag = not page.evaluate('!!document.pointerLockElement') and math.hypot(*aim) > .015
     if drag:
         page.mouse.down()
-    page.mouse.move(640 + round(aim[0] / .003), 400 + round(aim[1] / .003))
+    page.mouse.move(640 + round(aim[0] / .003), 400 + round(aim[1] / .003),
+                    steps=max(1, math.ceil(math.hypot(*aim) / .6)))
     if drag:
         page.mouse.up()
-    page.keyboard.press('Space')
+    page.keyboard.press('Enter')
     for _ in range(7):
         page.clock.fast_forward(100)
     after = page.evaluate('__rage()')
@@ -156,18 +182,33 @@ def exercise_room(page, screenshot=None):
     page.locator('#resume').click()
     page.locator('#game[data-state="running"]').wait_for()
     require(not page.evaluate('!!document.fullscreenElement'), 'Resuming the game forced fullscreen')
-    print(f'{TITLE}: {state["parts"]} parts, windowed start, walk, hit, undo, windowed resume OK', flush=True)
+    print(f'{TITLE}: {state["parts"]} parts, windowed start, jump, walk, hit, undo, windowed resume OK', flush=True)
     return state['parts']
 
 
 def check_spray(page):
     # The previous undo leaves the crosshair on a reachable, intact surface.
     before = page.evaluate('__rage()')
-    page.keyboard.press('6')
-    page.keyboard.down('Space')
+    # A quick tap with no direction must not change the tool. The arrow alternatives
+    # use the same hold/release contract when the runner cannot capture the mouse.
+    page.keyboard.press('q')
+    require(page.evaluate('!__rage().wheel && __rage().tool === "axe"'), 'Neutral Q changed the tool')
+    page.keyboard.down('q')
+    page.keyboard.press('ArrowLeft')
+    require(page.evaluate('__rage().wheel && __rage().tool === "axe"'), 'Q applied a preview early')
+    page.keyboard.up('q')
+    require(page.evaluate('!__rage().wheel && __rage().tool === "spray"'), 'Releasing Q did not equip the can')
+    color = page.evaluate('__rage().spray.color')
+    page.keyboard.down('e')
+    page.keyboard.press('ArrowRight')
+    require(page.evaluate('__rage().wheel && __rage().spray.color') == color, 'E applied a preview early')
+    page.keyboard.up('e')
+    require(page.evaluate('!__rage().wheel && __rage().spray.color') == (color + 1) % 20,
+            'Releasing E did not change paint')
+    page.keyboard.down('Enter')
     for _ in range(30):
         page.clock.fast_forward(100)
-    page.keyboard.up('Space')
+    page.keyboard.up('Enter')
     painted = page.evaluate('__rage()')
     hits = painted['hits']
     require(len(hits) == 1 and hits[0]['tool'] == 'spray' and hits[0].get('samples', 0) > 1
@@ -176,7 +217,7 @@ def check_spray(page):
             'Holding the spray can must paint without damaging the surface')
 
 
-def smoke(root, screenshot):
+def smoke(root, packed_parts, screenshot):
     from playwright.sync_api import sync_playwright
     with PreviewServer(('127.0.0.1', 0), lambda *args: Handler(*args, directory=root)) as server, sync_playwright() as pw:
         threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -259,7 +300,7 @@ def smoke(root, screenshot):
                 # The stepped frames can queue behind Mesa's software renderer.
                 # Keep real clicks and wait for the compositor's stability check.
                 page.set_default_timeout(120_000)
-            exercise_room(page, screenshot)
+            exercise_room(page, packed_parts, screenshot)
             check_spray(page)
             renderer = page.evaluate('''() => {
                 const gl = document.querySelector('figure canvas').getContext('webgl2');
@@ -282,11 +323,11 @@ def smoke(root, screenshot):
 
 def check(screenshot=None):
     site = Path(__file__).resolve().parents[1] / 'dist'
-    validate(site)
+    packed_parts = validate(site)
     # Expose only dist/ on loopback, at the same subpath as on GitHub Pages.
     with tempfile.TemporaryDirectory() as root:
         (Path(root) / SLUG).symlink_to(site, target_is_directory=True)
-        smoke(root, screenshot)
+        smoke(root, packed_parts, screenshot)
 
 
 if __name__ == '__main__':

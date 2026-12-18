@@ -407,6 +407,65 @@ export function createMobility(room, chips, audio, clinks) {
     body.setAngvel(spin, true);
     if (p.role === 'volume') body.collider(0).setFriction(0.24);
   }
+  // Catch small objects on the return run of the chain. Work from the top
+  // of a stack down: dropping a book first would quietly carry its load off
+  // at the book's much lower speed. Never aim at a particular destination.
+  const catchable = Array.from(groups.values())
+    .filter((g) => {
+      const p = g.parts[0];
+      return (
+        p.apartment &&
+        g.bearing &&
+        p.profile === 'prop' &&
+        !p.weave &&
+        !p.drape &&
+        g.size.lengthSq() < 0.37 ** 2 &&
+        g.box.min.y >= g.bearing.box.max.y - 0.035
+      );
+    })
+    .sort((a, b) => b.box.min.y - a.box.min.y);
+  const barriers = room.parts.filter(
+    (p) => p && (p.role === 'wall' || p.role === 'door' || p.role === 'entryDoor' || p.role === 'window'),
+  );
+  const path = new T.Ray(),
+    crossing = new T.Vector3(),
+    throwVelocity = new T.Vector3(),
+    tumble = new T.Vector3();
+  function rake(p, hit) {
+    let count = 0;
+    for (const g of catchable) {
+      const item = g.parts[0],
+        direct = p.id === g.id;
+      if (g.handle !== undefined || (direct && item.study !== 'glasses')) continue;
+      pos.copy(g.center).applyMatrix4(g.pose);
+      const d2 = pos.distanceToSquared(hit.point);
+      if (d2 > 0.43 ** 2 || pos.y < hit.point.y - 0.19 || !carriedLoad(g)) continue;
+      const distance = Math.sqrt(d2);
+      let kg = 0;
+      for (const q of g.parts) kg += q.weight;
+      if (kg > 0.72) continue;
+      path.origin.copy(hit.point);
+      path.direction.subVectors(pos, hit.point).normalize();
+      if (
+        barriers.some(
+          (q) => !q.loose && path.intersectBox(q.box, crossing) && crossing.distanceTo(hit.point) < distance,
+        )
+      )
+        continue;
+      const grip = 1 - T.MathUtils.smoothstep(distance, 0.29, 0.46);
+      const speed = (grip * 8.55) / (1 + 2.1 * kg);
+      // The drive sprocket is to one side of the guide. Light loads leave
+      // obliquely with more lift and spin than a heavy plate or book.
+      const x = hit.nx - 0.23 * hit.nz,
+        z = hit.nz + 0.23 * hit.nx;
+      throwVelocity.set(x, 0, z).setLength(speed);
+      throwVelocity.y = speed * 0.575;
+      tumble.set(z * 1.7, -0.8, -x * 0.85).multiplyScalar(speed);
+      slip(item, throwVelocity, tumble);
+      if (++count === 5) break;
+    }
+    return count;
+  }
   function detach(p, release) {
     const g = groups.get(p.id);
     stop(g);
@@ -509,7 +568,7 @@ export function createMobility(room, chips, audio, clinks) {
         const { min, max } = p.box,
           lo = min[other] + shift,
           hi = max[other] + shift;
-        if (player && max.y >= 0.14 && min.y <= player.feet.y + 0.095) {
+        if (player && max.y >= (player.level ?? 0) + 0.14 && min.y <= player.feet.y + 0.095) {
           const { feet, radius } = player;
           const d = feet[other] - T.MathUtils.clamp(feet[other], lo, hi);
           if (Math.abs(d) < radius) {
@@ -653,6 +712,7 @@ export function createMobility(room, chips, audio, clinks) {
     balance,
     carry,
     slip,
+    rake,
     advance,
     sync,
     draw,

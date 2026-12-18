@@ -19,7 +19,7 @@
     <meta property="og:image" content="https://linuskon.github.io/rage-room/share.jpg" />
     <meta
       property="og:image:alt"
-      content="Rage Room: a notebook and wood splinters fly as a desk breaks apart in a sunlit bedroom."
+      content="Rage Room in shattered red and cream lettering beside a turquoise vase breaking over a wooden floor."
     />
     <meta property="og:image:width" content="1200" />
     <meta property="og:image:height" content="630" />
@@ -32,7 +32,7 @@
     <meta name="twitter:image" content="https://linuskon.github.io/rage-room/share.jpg" />
     <meta
       name="twitter:image:alt"
-      content="Rage Room: a notebook and wood splinters fly as a desk breaks apart in a sunlit bedroom."
+      content="Rage Room in shattered red and cream lettering beside a turquoise vase breaking over a wooden floor."
     />
 
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
@@ -86,10 +86,14 @@
           <dl data-input="keys">
             <dt>Move</dt>
             <dd>W A S D</dd>
+            <dt>Run</dt>
+            <dd>Hold Shift</dd>
+            <dt>Jump</dt>
+            <dd>Space</dd>
             <dt>Look</dt>
             <dd>Mouse or arrow keys</dd>
             <dt>Hit</dt>
-            <dd>Click or Space</dd>
+            <dd>Click or Enter</dd>
             <dt>Pause</dt>
             <dd>Esc</dd>
             <dt data-fullscreen hidden>Fullscreen (optional)</dt>
@@ -107,36 +111,27 @@
           </dl>
           <p data-input="keys">
             Click to capture the mouse.<span id="tool-help" hidden>
-              Hold Q and aim to choose a tool, or press 1–6. Hold click or Space to saw, drill or spray
-              paint. Hold the can still for drips.</span
-            ><span id="cloth-help" hidden> Press E at the front door or hold E to pull fabric.</span>
+              Hold Q, aim and release, or press 1–6. Hold click to saw, drill or spray.
+              With the can, hold E for colors and caps.</span
+            ><span id="cloth-help" hidden> With other tools, press E at the front door or hold E to pull fabric.</span>
           </p>
           <p data-input="touch">
             Aim with the dot.<span id="touch-tool-help" hidden>
-              Tap the tool icon to switch. Hold to saw, drill or spray paint. Hold the can still for drips.</span
+              Tap the tool icon to switch. Tap the swatch for colors and caps. Hold to saw, drill or spray.</span
             >
           </p>
         </div>
-        <p class="pause-credits">Music created in collaboration with ElevenLabs.</p>
+        <p class="pause-credits">Music: MiniMax Music 3.</p>
       </dialog>
     </main>
 
     <div id="lobby" class="lobby apartment" role="main">
       <div id="stage" aria-hidden="true">
-        <img alt="" fetchpriority="high" src="./content/apartment/thumb.webp" />
+        <img alt="" fetchpriority="high" />
+        <video hidden muted playsinline loop preload="none" disablepictureinpicture></video>
         <div class="veil"></div>
       </div>
       <header class="top">
-        <svg class="mark" viewBox="0 0 32 32" aria-hidden="true">
-          <defs>
-            <clipPath id="mark-tile"><rect x="2" y="2" width="28" height="28" rx="7.5" /></clipPath>
-          </defs>
-          <g clip-path="url(#mark-tile)" fill="currentColor" stroke="none">
-            <path d="M2 2h13.4l-3.7 11.1 5.4 3.9L10.3 30H2Z" />
-            <path d="M18.6 2H30v16.4l-10.3-3.3-4.4-3.2Z" />
-            <path d="M30 21.6V30H13.7l6-11.7Z" />
-          </g>
-        </svg>
         <button
           id="menu-sound"
           class="glass round"
@@ -166,15 +161,16 @@
         </button>
       </header>
       <section class="title-block" aria-labelledby="room-name">
-        <h1 id="room-name">Rage Room</h1>
-        <button id="quick-play" class="primary" type="button">
+        <h1 id="room-name"><span class="sr-only">Rage Room</span><img alt="" fetchpriority="high" /></h1>
+        <button id="quick-play" type="button">
           <svg aria-hidden="true" viewBox="0 0 24 24">
             <path
               fill="currentColor"
               stroke="none"
               d="M5.9 4.9c0-1.5 1.2-2.1 2.5-1.4l12 7.1c1.1.7 1.1 2.1 0 2.8l-12 7c-1.3.8-2.5.2-2.5-1.4Z"
-            /></svg
-          >Play
+            />
+          </svg>
+          <span>Play</span>
         </button>
       </section>
       <dialog id="help" aria-labelledby="help-title">
@@ -187,28 +183,35 @@
         <dl class="keys">
           <dt>Move</dt>
           <dd>W A S D</dd>
+          <dt>Run</dt>
+          <dd>Hold Shift</dd>
+          <dt>Jump</dt>
+          <dd>Space</dd>
           <dt>Look</dt>
           <dd>Mouse or arrow keys</dd>
           <dt>Tools</dt>
           <dd>Hold Q or press 1–6</dd>
           <dt>Use tool</dt>
-          <dd>Click or Space</dd>
+          <dd>Click or Enter</dd>
+          <dt>Color and cap</dt>
+          <dd>Hold E with the can</dd>
           <dt>Open or close front door</dt>
-          <dd>E</dd>
+          <dd>E with another tool</dd>
           <dt>Pull fabric</dt>
-          <dd>Hold E</dd>
+          <dd>Hold E with another tool</dd>
           <dt>Pause</dt>
           <dd>Esc</dd>
           <dt data-fullscreen hidden>Fullscreen (optional)</dt>
           <dd data-fullscreen hidden>F while playing</dd>
         </dl>
         <p>
-          Hold Q, point to a tool and release. Hold click or Space to cut, drill or spray paint.
-          Hold the can still for drips. Pause to undo up to 16 actions.
+          Hold Q, move the mouse toward a tool and release Q. Hold click to cut, drill or spray.
+          With the can, hold E. Move a little for a cap or farther for a color, then release E.
+          Hold still for drips. Pause to undo up to 16 actions.
         </p>
         <p>
-          On a touchscreen, use the left stick to move. Tap the tool icon to switch. Tap to hit or hold to use
-          a continuous tool.
+          On a touchscreen, use the left stick to move. Tap the tool icon to switch or the
+          swatch to choose paint. Tap to hit or hold to use a continuous tool.
         </p>
         <p>
           <a href="./assets/licenses.txt" target="_blank" rel="noopener noreferrer"

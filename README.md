@@ -1,33 +1,39 @@
 # Rage Room
 
-[![An axe splits a desk in a sunlit bedroom. A notebook flies across the room.](public/share.jpg)](https://linuskon.github.io/rage-room/)
+[![Rage Room in shattered red and cream lettering beside a turquoise vase breaking over a wooden floor.](public/share.jpg)](https://linuskon.github.io/rage-room/)
 
 **[Play Rage Room](https://linuskon.github.io/rage-room/)** · [Controls](#controls) · [Run locally](#run-locally) · [Credits](public/assets/licenses.txt)
 
-Spray a line across the desk and the mug. Hit the mug with the axe and watch the paint go with the pieces. Undo the hit, switch to the chainsaw and cut through the desk instead.
+Pick up the spray can to switch from Lo-Fi to West Coast hip-hop. Spray a line across the desk and the mug. Hit the mug with the axe and watch the paint go with the pieces. Undo the hit, switch to the chainsaw and cut through the desk instead.
 
-Rage Room is a first-person physics sandbox in a furnished apartment. It runs in your browser with Three.js and Rapier. No account, installation or API key required. Use a recent browser with WebGL 2 and WebAssembly. The first visit loads about 120 MB of game data.
+Rage Room is a first-person physics sandbox in a furnished apartment. It runs in your browser with Three.js and Rapier. No account, installation or API key required. Use a recent browser with WebGL 2 and WebAssembly. The menu plays a muted 2.8 MB loop unless reduced motion is enabled. Starting the game loads about 125 MB of game data.
 
 ## Controls
 
 | Action | Keyboard and mouse |
 | --- | --- |
-| Move | W A S D |
+| Move | W A S D. Hold Shift to run. |
+| Jump | Space. Run toward the bed and jump onto the mattress. |
 | Look | Mouse or arrow keys. Click to capture the mouse. |
-| Choose a tool | Hold Q, point and release, or press 1–6 |
-| Use a tool | Click or press Space. Hold for the chainsaw, drill or spray can. |
+| Choose a tool | Hold Q, move the mouse toward a tool, then release Q. Or press 1–6. |
+| Use a tool | Click or press Enter. Hold for the chainsaw, drill or spray can. |
 | Toggle fullscreen | Press F while playing or use the pause menu, where supported. |
-| Open or close the front door | Press E |
-| Pull fabric | Hold E, move, then release |
+| Choose a color and cap | Equip the can with 6. Hold E, move a little for a cap or farther for a color, then release E. Left/right change color and up/down change cap. |
+| Open or close the front door | With any other tool, press E. |
+| Pull fabric | With any other tool, hold E, move, then release. |
 | Pause, undo or restart | Press Esc to open the menu. You can undo up to 16 actions. |
 
-Keep the chainsaw or drill on a surface to work through it. The spray can only paints. Hold it still against a wall to make the paint drip. A continuous pass takes one undo step, even across several objects.
+Both wheels keep the mouse captured. Release the key without moving to keep your selection. Press Esc to cancel and pause.
 
-On a touchscreen, drag the left stick to move and swipe the room to look around. Tap the tool icon to switch. Aim with the dot, then tap to hit or hold and drag to paint.
+Keep the chainsaw or drill on a surface to work through it. The spray can only paints. Pick one of 20 fal colors on the outer ring. The inner ring goes from Needle for fine lines to Fat Boy for broad strokes. Hold still to make the paint drip. The hand shakes the can between long passes. Spray again to interrupt. A continuous pass takes one undo step, even across several objects.
+
+On a touchscreen, drag the left stick to move and swipe the room to look around. Tap the tool icon to switch. Tap the swatch to choose paint and a cap, then tap Done. Aim with the dot, then tap to hit or hold and drag to paint.
+
+Put the spray can away to return to the lo-fi beat. The sound switch mutes music and effects together.
 
 ## Run locally
 
-Use Node.js 24, npm and Python 3.11 or newer. The first setup downloads the [apartment pack](https://github.com/LinusKon/rage-room/releases/tag/apartment-v1) from GitHub Releases and verifies its SHA-256 before installing it in `content/`.
+Use Node.js 24, npm and Python 3.11 or newer. The first setup downloads the [apartment pack](https://github.com/LinusKon/rage-room/releases/tag/apartment-v3) from GitHub Releases and verifies its SHA-256 before installing it in `content/`.
 
 ```sh
 git clone https://github.com/LinusKon/rage-room.git
@@ -37,7 +43,7 @@ npm run assets
 npm run dev
 ```
 
-Open the local URL printed by Vite. If you already downloaded the pack, use `npm run assets -- /path/to/apartment-v1.zip` instead of `npm run assets`.
+Open the local URL printed by Vite. If you already downloaded the pack, use `npm run assets -- /path/to/apartment-v3.zip` instead of `npm run assets`. When upgrading from an older pack, move the entire `content/` folder aside first. Mixing packs can include obsolete sounds in a build.
 
 `npm test` runs the physics, materials and controls tests. `npm run build` creates a static site in `dist/`. Serve it with `npm run preview` rather than opening the HTML as a file.
 
@@ -52,6 +58,6 @@ Open the local URL printed by Vite. If you already downloaded the pack, use `npm
 
 ## License and credits
 
-The original game source code is available under the [MIT License](LICENSE). The apartment pack, music and artwork are not covered by that grant. The pack includes its own credits and is provided for use with Rage Room.
+The original game source code is available under the [MIT License](LICENSE). The apartment pack, music, artwork and the fal mark are not covered by that grant. The pack includes its own credits and is provided for use with Rage Room.
 
-[Three.js](https://threejs.org/) is MIT-licensed. [Rapier](https://rapier.rs/) uses Apache-2.0. The surface shaders adapt [Gökay Aydoğan’s GLSL Studies](https://github.com/gokayfem/glsl-studies) and David Hoskins’ *Hash without Sine*. Music was created in collaboration with ElevenLabs (Eleven Music). See the [sound credits and third-party licenses](public/assets/licenses.txt) for the individual recordings and license texts.
+[Three.js](https://threejs.org/) is MIT-licensed. [Rapier](https://rapier.rs/) uses Apache-2.0. The surface shaders adapt [Gökay Aydoğan’s GLSL Studies](https://github.com/gokayfem/glsl-studies) and David Hoskins’ *Hash without Sine*. The Lo-Fi instrumental and the West Coast track were made with MiniMax Music 3. See the [sound credits and third-party licenses](public/assets/licenses.txt) for the individual recordings and license texts.

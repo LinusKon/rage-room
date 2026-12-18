@@ -25,7 +25,8 @@ export function createClinks(audio, camera, box) {
     if (!audio) return;
     tails.set(body.handle, {
       id: p.id,
-      kind: p.role === 'wall' ? 'plaster' : p.kind,
+      study: p.study,
+      kind: p.role === 'wall' ? 'plaster' : p.stockKind === 'citrus' ? 'citrus' : p.kind,
       cloth: isCloth(p),
       radius: size.length() * 0.5,
       played: 0,
@@ -85,6 +86,7 @@ export function createClinks(audio, camera, box) {
         earPan(at, camera, box),
         tail.cloth,
         tail.radius,
+        soft || tail.played ? undefined : tail.study,
       );
       next = tick + 6;
       tail.next = tick + Math.ceil(60 * (0.14 + 0.07 * tail.played));

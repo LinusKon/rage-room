@@ -16,7 +16,9 @@ function section(box, scale, point, kind, axis, rng, step) {
   const wood = kind === 'wood',
     soft = kind === 'fabric';
   const brittle = kind === 'screen' || kind === 'ceramic' || kind === 'glass';
-  if (
+  if (kind === 'citrus') {
+    if (size[a] < 0.044 || size[b] < 0.021 || size[c] < 0.009) return;
+  } else if (
     size[a] < (soft ? 0.19 : wood ? 0.16 : brittle ? 0.075 : 0.12) ||
     size[b] < (soft ? 0.064 : brittle ? 0.024 : 0.032) ||
     size[c] < 0.0004
@@ -493,7 +495,8 @@ export function fracturePiece(p, hit, limit) {
     const halves = cutSolid(geometry, plane, count / 3);
     if (halves) pieces.splice(0, 1, ...halves);
   }
-  const target = Math.min(cuts ? 3 : heavy ? 7 : 5, Math.floor(limit));
+  const fruit = p.stockKind === 'citrus';
+  const target = Math.min(fruit ? (heavy ? 3 : 2) : cuts ? 3 : heavy ? 7 : 5, Math.floor(limit));
   const reach = heavy ? 0.055 * p.size.lengthSq() : 0;
   while (pieces.length < target) {
     let best = -1,
@@ -518,7 +521,7 @@ export function fracturePiece(p, hit, limit) {
     const box = g.boundingBox ?? item.box;
     const rough = cuts
       ? cuts[pieces.length - 1]
-      : section(box, scale, point, kind, p.axis, rng, pieces.length - 1);
+      : section(box, scale, point, fruit ? 'citrus' : kind, p.axis, rng, pieces.length - 1);
     const plane =
       rough ?? (heavy && kind === 'wood' ? sectionPlane(box, scale, point, inverse, hit, 2) : null);
     item.done = true;

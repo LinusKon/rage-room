@@ -36,9 +36,9 @@ function surface() {
     hasPointerCapture: (id) => captured.has(id),
   });
 }
-function scene(t, yaw = 0) {
+function scene(t, yaw = 0, reduced = true) {
   globalThis.document = new EventTarget();
-  globalThis.window = Object.assign(new EventTarget(), { matchMedia: () => ({ matches: true }) });
+  globalThis.window = Object.assign(new EventTarget(), { matchMedia: () => ({ matches: reduced }) });
   t.after(() => {
     delete globalThis.window;
     delete globalThis.document;
@@ -54,7 +54,7 @@ function scene(t, yaw = 0) {
     parts: [desk],
     box: [-3, 3, -4, 2],
   };
-  const state = { live: true, continuous: false, moves: 0, events: [] };
+  const state = { live: true, continuous: false, moves: 0, events: [], steps: [] };
   const input = controls({
     canvas,
     room,
@@ -68,7 +68,9 @@ function scene(t, yaw = 0) {
     move() {
       state.moves++;
     },
-    footstep() {},
+    footstep(index, speed, surface) {
+      state.steps.push(surface);
+    },
   });
   input.reset();
   function tick(n = 1, hz = 60) {
@@ -240,7 +242,7 @@ test('lock acquisition is not a hit; a locked hold can aim and releases exactly 
   assert.deepEqual(state.events, [[0.5, 0.5]]);
   pointer(canvas, 'pointermove', 1, { movementX: 30 });
   assert.ok(camera.rotation.y < -0.05);
-  key('Space', false);
+  key('Enter', false);
   assert.deepEqual(state.events, [[0.5, 0.5]]);
   pointer(canvas, 'pointerup');
   assert.deepEqual(state.events, [[0.5, 0.5], 'up']);
@@ -268,26 +270,26 @@ test('touch holds aim independently of the movement pad and end on capture loss'
   assert.deepEqual(state.events, [[0.5, 0.5], 'up', [0.5, 0.5], 'up']);
 });
 
-test('Space ignores auto-repeat, stops on interruption and cannot fire through the menu', (t) => {
+test('Enter ignores auto-repeat, stops on interruption and cannot fire through the menu', (t) => {
   const { input, state, canvas } = scene(t);
   state.continuous = true;
-  for (const cancel of [() => key('Space', false), () => send(window, 'blur'), input.halt]) {
+  for (const cancel of [() => key('Enter', false), () => send(window, 'blur'), input.halt]) {
     state.events.length = 0;
-    key('Space');
-    key('Space', true, { repeat: true });
+    key('Enter');
+    key('Enter', true, { repeat: true });
     assert.deepEqual(state.events, [[0.5, 0.5]]);
     cancel();
-    key('Space', false);
+    key('Enter', false);
     assert.deepEqual(state.events, [[0.5, 0.5], 'up']);
   }
   state.live = false;
-  key('Space');
+  key('Enter');
   pointer(canvas, 'pointerdown', 2);
   pointer(canvas, 'pointerup', 2);
   assert.deepEqual(state.events, [[0.5, 0.5], 'up']);
 });
 
-test('single actions stay on tap or Space; dragging never counts as a tap', (t) => {
+test('single actions stay on tap or Enter; dragging never counts as a tap', (t) => {
   const { canvas, state } = scene(t);
   pointer(canvas, 'pointerdown', 2);
   pointer(canvas, 'pointermove', 2, { clientX: 30 });
@@ -295,9 +297,9 @@ test('single actions stay on tap or Space; dragging never counts as a tap', (t) 
   pointer(canvas, 'pointerdown', 2);
   assert.deepEqual(state.events, []);
   pointer(canvas, 'pointerup', 2);
-  key('Space');
-  key('Space', true, { repeat: true });
-  key('Space', false);
+  key('Enter');
+  key('Enter', true, { repeat: true });
+  key('Enter', false);
   assert.deepEqual(state.events, [
     [0.5, 0.5],
     [0.5, 0.5],
@@ -317,4 +319,192 @@ test('a denied lock gives one fallback tap, unless input was halted in the meant
   pointer(canvas, 'pointerup');
   send(document, 'pointerlockerror');
   assert.deepEqual(state.events, [[0.5, 0.5], 'up']);
+});
+
+for (const hz of [30, 60, 120]) {
+  test(`jump onto a mattress, spring off and walk away at ${hz} Hz`, (t) => {
+    const { feet, desk, tick, input, state } = scene(t);
+    desk.kind = 'fabric';
+    desk.box.max.y = 0.55;
+    desk.box.min.y = 0.33;
+    desk.box.min.z = -2.9;
+    key('KeyW');
+    tick(hz, hz);
+    key('Space');
+    key('Space', false);
+    tick(Math.round(0.3 * hz), hz);
+    assert.ok(feet.y > 2.2 && feet.z < -1.3);
+    assert.equal(input.gait.airborne, true);
+    key('Space');
+    key('Space', false); // no second jump while airborne
+    tick(Math.round(0.31 * hz), hz);
+    key('KeyW', false);
+    assert.ok(Math.abs(feet.y - 2.05) < 1e-6);
+    assert.equal(input.gait.airborne, false);
+    assert.equal(state.steps.at(-1), 'rug');
+    assert.deepEqual(state.events, []);
+    key('Space');
+    tick(Math.round(0.28 * hz), hz);
+    assert.ok(feet.y > 2.73);
+    tick(hz, hz);
+    key('Space', true, { repeat: true });
+    tick(4, hz);
+    key('Space', false);
+    assert.ok(Math.abs(feet.y - 2.05) < 1e-6);
+    key('KeyS');
+    tick(hz, hz);
+    key('KeyS', false);
+    tick(hz, hz);
+    assert.ok(feet.z > -1.15);
+    assert.equal(feet.y, 1.5);
+    assert.equal(state.steps.at(-1), 'wood');
+  });
+}
+
+test('jump hits a low ceiling, pauses in the air and never triggers a tool', (t) => {
+  const { feet, desk, tick, state, input } = scene(t);
+  desk.box.min.set(-2, 1.88, -2);
+  desk.box.max.set(2, 2, 1);
+  state.live = false;
+  key('Space');
+  state.live = true;
+  tick(2);
+  assert.equal(feet.y, 1.5);
+  key('Space');
+  tick(3);
+  assert.ok(feet.y > 1.5);
+  const rising = feet.y;
+  input.halt();
+  state.live = false;
+  tick(30);
+  assert.equal(feet.y, rising);
+  state.live = true;
+  for (let i = 0; i < 60; i++) {
+    tick();
+    assert.ok(feet.y <= 1.78501);
+  }
+  assert.equal(feet.y, 1.5);
+  assert.deepEqual(state.events, []);
+  assert.equal(state.steps.length, 1);
+  key('Space', false);
+  key('Space');
+  tick(3);
+  input.reset();
+  tick(2);
+  assert.equal(feet.y, 1.5);
+});
+
+test('an intact support survives unstick; breaking it drops the player in place', (t) => {
+  const { feet, desk, tick, input } = scene(t);
+  desk.box.max.y = 0.55;
+  key('KeyW');
+  tick(56);
+  key('Space');
+  tick(18);
+  key('KeyW', false);
+  tick(30);
+  assert.ok(Math.abs(feet.y - 2.05) < 1e-6);
+  const above = feet.clone();
+  input.unstick();
+  assert.deepEqual(feet, above);
+  desk.loose = true;
+  tick(45);
+  assert.deepEqual(feet, above.setY(1.5));
+});
+
+test('a split deck carries the player only on its attached strips, including after rewind', (t) => {
+  const { feet, desk, tick, input, state } = scene(t);
+  desk.box.min.set(-1, 0.51, -2.8);
+  desk.box.max.set(1, 0.55, -1.35);
+  function strip(x, i) {
+    const boundingBox = new Box3(new Vector3(-0.32, 0, -1.45), new Vector3(0.32, 0.04, 0));
+    return {
+      fit: new Matrix4().makeTranslation(x, 0.51, -1.35),
+      loose: false,
+      mesh: { geometry: { boundingBox }, userData: { part: desk, shard: i } },
+    };
+  }
+  const center = strip(0, 0),
+    right = strip(0.68, 1);
+  key('KeyW');
+  tick(56);
+  key('Space');
+  key('Space', false);
+  tick(18);
+  key('KeyW', false);
+  tick(30);
+  const above = feet.clone(),
+    steps = state.steps.length;
+  assert.ok(Math.abs(above.y - 2.05) < 1e-6);
+  desk.loose = true;
+  desk.shards = [center, right];
+  tick(15);
+  assert.deepEqual(feet, above);
+  assert.equal(state.steps.length, steps);
+  key('Space');
+  key('Space', false);
+  tick(50);
+  assert.deepEqual(feet, above);
+  desk.shards = null;
+  desk.loose = false;
+  input.unstick();
+  tick(6);
+  assert.deepEqual(feet, above);
+  desk.shards = [center, right];
+  desk.loose = true;
+  tick(6);
+  center.loose = true;
+  tick(32);
+  assert.deepEqual(feet, above.setY(1.5));
+  key('KeyD');
+  tick(36);
+  key('KeyD', false);
+  // The jump can leave the toes over the front corner rather than the flat side.
+  const overhang = Math.max(0, feet.z - desk.box.max.z);
+  assert.ok(feet.x < 0.36 && Math.abs(Math.hypot(0.36 - feet.x, overhang) - input.radius) < 1e-6);
+  right.loose = true;
+  key('KeyD');
+  tick(10);
+  assert.ok(feet.x > 0.35);
+});
+
+test('both shift keys accelerate only while held; no drift or blur at rest', (t) => {
+  const { feet, tick, input, camera } = scene(t, 0, false);
+  key('KeyD');
+  tick(22);
+  const walk = feet.x,
+    walking = input.gait.travel.length();
+  assert.ok(walking > 0);
+  assert.notDeepEqual(camera.position, feet);
+  key('ShiftLeft');
+  tick(22);
+  const ran = feet.x - walk;
+  assert.ok(ran > walk * 1.4 && ran < walk * 1.9);
+  assert.ok(input.gait.travel.length() > walking * 2);
+  key('ShiftRight');
+  key('ShiftLeft', false);
+  tick(4);
+  assert.ok(input.gait.run > 0.95);
+  key('ShiftRight', false);
+  const released = feet.x;
+  tick(6);
+  assert.ok(feet.x - released < 0.2);
+  key('KeyD', false);
+  const stopped = feet.clone();
+  tick();
+  assert.equal(input.gait.travel.length(), 0);
+  tick(48);
+  assert.deepEqual(stopped, feet);
+  assert.deepEqual(camera.position, feet);
+});
+
+test('reduced motion retains sprint and jump without sway or exposure', (t) => {
+  const { feet, tick, input, camera } = scene(t);
+  key('ShiftRight');
+  key('KeyD');
+  key('Space');
+  tick(15);
+  assert.ok(feet.x > 0.53 && feet.y > 2.1);
+  assert.deepEqual(camera.position, feet);
+  assert.equal(input.gait.travel.length(), 0);
 });

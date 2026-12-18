@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { BufferGeometry, Float32BufferAttribute, PerspectiveCamera, Vector3 } from 'three';
+import { Box3, BufferGeometry, Float32BufferAttribute, PerspectiveCamera, Scene, Vector3 } from 'three';
 import { createViewArm } from '../src/render/view-arm.js';
+import { createSwing } from '../src/render/swing.js';
 
 // Bind-space landmarks in the native artwork, in the same axes as web_flat.
 function piece(role, bay, name, points) {
@@ -12,17 +13,15 @@ function piece(role, bay, name, points) {
 const emblem = 'S_Gear2_Enamel',
   sleeve = 'S_Arm0_Sweatshirt',
   thumb = 'S_Arm1_Leather';
-function rig() {
-  const arm = createViewArm(
-    [
-      piece('gear', 2, emblem, [-0.032745, 0.2495, -0.157465]),
-      piece('arm', 0, sleeve, [0, 0, 0.635, 0, 0, 0.295, 0, 0, 0]),
-      piece('arm', 1, thumb, [-0.046, 0.041, -0.079]),
-    ],
-    1.6,
-    0.156,
-    0.412,
-  );
+function artwork() {
+  return [
+    piece('gear', 2, emblem, [-0.032745, 0.2495, -0.157465]),
+    piece('arm', 0, sleeve, [0, 0, 0.635, 0, 0, 0.295, 0, 0, 0]),
+    piece('arm', 1, thumb, [-0.046, 0.041, -0.079]),
+  ];
+}
+function rig(...landmarks) {
+  const arm = createViewArm(artwork().concat(landmarks), 1.6, 0.156, 0.412);
   const walk = new PerspectiveCamera(62, 1.6, 0.05, 50);
   function pose(age, weight = 0, clock = 0) {
     const plume = arm.update(age, 1, { phase: 1, weight }, 0, walk, clock);
@@ -82,6 +81,65 @@ test('the skinned sleeve keeps both segment lengths and the thumb curls relative
     if (age === 0.156) assert.ok(rest.distanceTo(localThumb()) > 0.001);
   }
   assert.ok(rest.distanceTo(localThumb()) < 1e-6);
+});
+
+test('on a strike the middle pad takes up slack before the thumb locks, then both release', () => {
+  const middle = 'S_Arm3_Leather';
+  const arm = rig(piece('arm', 3, middle, [-0.029, 0.0407, -0.0798]));
+  const hand = arm.scene.getObjectByName('hand_r');
+  const local = (name) => hand.worldToLocal(arm.point(name));
+  for (const name of ['axe', 'mallet', 'pry']) {
+    arm.setTool(name);
+    arm.pose(Infinity);
+    const rest = local(middle),
+      opposed = local(thumb);
+    arm.start(0.5, 0.5, 0);
+    arm.pose(0.018);
+    assert.ok(local(middle).x > rest.x + 0.00015, name);
+    assert.ok(local(thumb).distanceTo(opposed) < 1e-6, name);
+    arm.pose(0.156);
+    const press = local(middle).x - rest.x;
+    assert.ok(press > 0.0006 && press < 0.003, name);
+    assert.ok(local(thumb).distanceTo(opposed) > 0.001, name);
+    arm.pose(0.412);
+    assert.ok(local(middle).distanceTo(rest) < 1e-6, name);
+    assert.ok(local(thumb).distanceTo(opposed) < 1e-6, name);
+  }
+});
+
+test('the power index follows the moving trigger face and the bracing glove squeezes without slipping', () => {
+  const index = 'S_Arm2_Leather',
+    middle = 'S_Arm3_Leather';
+  const arm = rig(
+    piece('arm', 2, index, [-0.0069, 0.066, -0.1012]),
+    piece('arm', 3, middle, [-0.029, 0.0407, -0.0798]),
+  );
+  for (const name of ['saw', 'drill']) {
+    arm.setTool(name);
+    arm.pose(Infinity);
+    const root = arm.scene.getObjectByName(name),
+      button = root.getObjectByName('power-trigger');
+    const indexPad = () => button.worldToLocal(arm.point(index));
+    const supportPad = () => root.worldToLocal(arm.point(middle + '_left'));
+    const rest = indexPad(),
+      open = supportPad();
+    assert.ok(Math.abs(rest.z + 30.5) < 2 && Math.abs(rest.y - 32) < 4, name);
+    arm.setActive(true);
+    for (const clock of [0.025, 0.07, 0.14, 0.2]) {
+      if (clock === 0.14) arm.contact(1, false);
+      arm.pose(Infinity, 0.3, clock);
+      assert.ok(indexPad().distanceTo(rest) < 0.01, name);
+    }
+    assert.ok(button.position.z > 3, name);
+    const movement = supportPad().distanceTo(open);
+    assert.ok(movement > 0.5 && movement < 4, name);
+    arm.setActive(false);
+    arm.pose(Infinity, 0, 0.3);
+    arm.pose(Infinity, 0, 0.4);
+    assert.equal(button.position.z, 0);
+    assert.ok(indexPad().distanceTo(rest) < 0.01, name);
+    assert.ok(supportPad().distanceTo(open) < 0.1, name);
+  }
 });
 
 // Measure actual geometry in the overlay camera, not the motion solver's goal.
@@ -156,6 +214,85 @@ test('the supporting palm stays on the same front grip under load, walking, brea
   }
 });
 
+test('the chain fights both wrists sideways and into the cut much more under load than at free speed', () => {
+  const arm = rig();
+  arm.setTool('saw');
+  arm.setActive(true);
+  function excursion(start, pressure) {
+    arm.contact(pressure, false);
+    const right = new Box3(),
+      left = new Box3();
+    for (let i = 1; i <= 60; i++) {
+      arm.pose(Infinity, 0, start + i / 60);
+      if (i <= 24) continue; // Do not count raising the bar or leaning into it.
+      right.expandByPoint(arm.point(sleeve, 2));
+      left.expandByPoint(arm.point(sleeve + '_left', 2));
+    }
+    return [right.getSize(new Vector3()), left.getSize(new Vector3())];
+  }
+  const free = excursion(0, 0),
+    loaded = excursion(1, 1);
+  for (let i = 0; i < 2; i++) {
+    assert.ok(loaded[i].x > Math.max(0.012, free[i].x * 2));
+    assert.ok(loaded[i].z > Math.max(0.022, free[i].z * 2));
+  }
+});
+
+test('saw vibration keeps the centre ray fixed and never survives release, reset or switching to the can', () => {
+  const swing = createSwing(artwork(), new Scene());
+  const camera = new PerspectiveCamera(62, 1.6, 0.05, 50),
+    gait = { phase: 0, weight: 0 };
+  camera.position.set(1, 1.7, -2);
+  camera.rotation.set(-0.63, 1.23, 0.02, 'YXZ');
+  camera.updateMatrixWorld();
+  const base = camera.matrixWorld.clone(),
+    aim = camera.quaternion.clone();
+  const direction = camera.getWorldDirection(new Vector3());
+  function vibration() {
+    let angle;
+    swing.withVibration(camera, () => {
+      assert.ok(camera.getWorldDirection(new Vector3()).distanceTo(direction) < 1e-12);
+      angle = camera.quaternion.angleTo(aim);
+    });
+    assert.ok(camera.quaternion.equals(aim) && camera.matrixWorld.equals(base));
+    return angle;
+  }
+  const pose = (t, reduced = false) => swing.pose(Infinity, 1, gait, camera, t, reduced);
+  swing.setTool('saw');
+  swing.setActive(true);
+  pose(0.1);
+  pose(0.2);
+  assert.ok(vibration() < 1e-7);
+  swing.contactLoad(1);
+  let peak = 0;
+  for (let i = 1; i <= 30; i++) {
+    pose(0.2 + i / 60);
+    peak = Math.max(peak, vibration());
+  }
+  assert.ok(peak > 0.001 && peak < 0.008);
+  pose(0.72, true);
+  assert.ok(vibration() < 1e-7);
+  swing.contactLoad(1, true);
+  pose(0.77);
+  swing.setActive(false);
+  assert.ok(vibration() < 1e-7);
+  swing.setActive(true);
+  pose(0.8);
+  assert.ok(vibration() < 1e-7);
+  swing.contactLoad(1);
+  pose(0.9);
+  swing.reset();
+  assert.ok(vibration() < 1e-7);
+  swing.setActive(true);
+  swing.contactLoad(1);
+  pose(1);
+  swing.setTool('spray');
+  swing.setActive(true);
+  swing.contactLoad(1.3);
+  pose(1.1);
+  assert.ok(vibration() < 1e-7);
+});
+
 test('switching from the valve to a narrow grip restores the curl, settles and still reaches an immediate contact', () => {
   const arm = rig(),
     index = arm.scene.getObjectByName('index_03_r');
@@ -198,6 +335,36 @@ test('switching from the valve to a narrow grip restores the curl, settles and s
   arm.reset();
   arm.pose(Infinity, 0, 0.5);
   assert.ok(arm.point(emblem).y > 0);
+});
+
+test('the spray grip seats opposing leather patches on the barrel and keeps the jet clear', () => {
+  const arm = rig();
+  arm.setTool('spray');
+  const can = arm.scene.getObjectByName('spray'),
+    pad = arm.scene.getObjectByName('valve-pad');
+  const outlet = can.getObjectByName('spray-outlet'),
+    v = new Vector3();
+  arm.setActive(true);
+  for (const clock of [0, 0.055, 0.15, 0.21]) {
+    arm.pose(Infinity, 0, clock);
+    let thumb = 0,
+      fingers = 0,
+      clearance = Infinity;
+    for (let i = 0; i < pad.geometry.attributes.position.count; i++) {
+      pad.localToWorld(pad.getVertexPosition(i, v));
+      can.worldToLocal(v);
+      if (v.y > 0 && v.y < 44 && Math.abs(Math.hypot(v.x, v.z) - 26) < 0.7) {
+        if (v.z > 22 && v.x < 0) thumb++;
+        if (v.x < -22 && v.z < 0) fingers++;
+      }
+      if (v.y > 65) {
+        outlet.worldToLocal(can.localToWorld(v));
+        if (v.z < 0) clearance = Math.min(clearance, Math.hypot(v.x, v.y));
+      }
+    }
+    assert.ok(thumb > 10 && fingers > 10, `thumb ${thumb}, fingers ${fingers}`);
+    assert.ok(clearance > 2, `bore clearance ${clearance}`);
+  }
 });
 
 test('the can tips away from the eye and the nozzle faces downrange throughout a spray stroke', () => {
@@ -260,4 +427,25 @@ test('held tools advance from idle with an infinite swing age; reset releases th
     assert.equal(arm.scene.getObjectByName(name), root);
     assert.ok(idle.distanceTo(hand.getWorldPosition(new Vector3())) < 1e-6, name);
   }
+});
+
+test('the mixing stroke reverses the wrist with the ball, keeps the valve closed and settles back to idle', () => {
+  const arm = rig();
+  arm.setTool('spray');
+  const outlet = arm.scene.getObjectByName('spray-outlet');
+  const sample = (t) => {
+    assert.equal(arm.pose(Infinity, 0, t), undefined);
+    return outlet.getWorldPosition(new Vector3());
+  };
+  const idle = sample(0);
+  arm.shake(0);
+  const top = sample(0.081),
+    bottom = sample(0.181),
+    up = sample(0.316);
+  assert.ok(top.y - bottom.y > 0.045 && up.y - bottom.y > 0.045);
+  assert.ok(sample(1.2).distanceTo(idle) < 0.006);
+  arm.shake(1.3);
+  sample(1.48);
+  arm.shake(-Infinity);
+  assert.ok(sample(1.49).distanceTo(idle) < 0.006);
 });

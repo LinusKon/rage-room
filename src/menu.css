@@ -190,7 +190,7 @@ body.in-game {
   outline: 2px solid #fff;
   outline-offset: 3px;
 }
-.game svg {
+:where(.game) svg:not(.loading-mug) {
   width: 20px;
   height: 20px;
   fill: none;
@@ -413,81 +413,6 @@ body.in-game {
   }
 }
 
-/* The Apartment — keep the desk and the warm window light in view. */
-.lobby.apartment {
-  justify-items: start;
-  grid-template-rows: auto 1fr;
-  --inset: clamp(24px, 6vw, 120px);
-  padding-inline: var(--inset);
-}
-.apartment #stage img {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  object-position: 63% center;
-}
-.apartment .veil {
-  background:
-    linear-gradient(90deg, #151414ad, transparent 75%),
-    linear-gradient(0deg, #180e0866, transparent 68%, #0a080828);
-}
-.apartment .top {
-  font-weight: 600;
-  font-size: clamp(15px, 1.6vw, 22px);
-  letter-spacing: -0.045em;
-  gap: 9px;
-}
-.apartment .top .mark {
-  margin-right: auto;
-  width: 1.6em;
-  height: 1.6em;
-}
-.apartment .title-block {
-  align-self: end;
-  padding: 6vh 0 6vh;
-}
-.apartment h1 {
-  font-size: clamp(34px, min(10.6vw, 15.5svh), 172px);
-  font-weight: 600;
-  letter-spacing: -0.077em;
-  line-height: 0.9;
-  width: min-content;
-  margin-left: -0.048em;
-  text-shadow: 0 5px 35px #170f0924;
-}
-.apartment #quick-play {
-  gap: 10px;
-  min-height: clamp(52px, 8svh, 72px);
-  border-radius: 50px;
-  padding: 0 clamp(42px, 5vw, 85px);
-  margin-top: clamp(20px, 5.4svh, 58px);
-  font-size: clamp(19px, 2vw, 26px);
-  font-weight: 550;
-  letter-spacing: -0.035em;
-}
-.apartment #quick-play svg {
-  width: 0.86em;
-  height: 0.86em;
-}
-@media (max-aspect-ratio: 4/5) {
-  .apartment .veil {
-    background: linear-gradient(0deg, #1c100ed9, transparent 70%, #130b064d);
-  }
-  .apartment h1 {
-    font-size: 17.4vw;
-  }
-  .apartment .title-block {
-    padding-bottom: 2vh;
-  }
-}
-@media (max-height: 450px) {
-  .apartment .title-block {
-    padding: 10px 0;
-  }
-  .apartment #quick-play {
-    min-height: 44px;
-  }
-}
 /* Frost */
 body.in-lobby {
   background: #372d28;
@@ -570,12 +495,6 @@ body.in-lobby {
   align-items: center;
   gap: 11px;
 }
-.lobby .mark {
-  width: 38px;
-  height: 38px;
-  margin-right: auto;
-  filter: drop-shadow(0 2px 10px #2a19122e);
-}
 .lobby .glass,
 .lobby .btn {
   border: 1px solid #ffffff58;
@@ -610,16 +529,6 @@ body.in-lobby {
 #menu-sound[aria-pressed='true'] .muted,
 #menu-sound[aria-pressed='false'] .waves {
   display: none;
-}
-.lobby .primary {
-  background: #fffffc;
-  border-color: transparent;
-  box-shadow: 0 5px 22px #0001;
-  color: var(--ink);
-}
-.lobby .primary:hover:not(:disabled) {
-  background: #fff;
-  box-shadow: 0 3px 25px #ffffff50;
 }
 /* Help dialog */
 body:has(dialog[open]) {
@@ -690,10 +599,6 @@ body:has(dialog[open]) {
   .lobby {
     padding-inline: 16px;
   }
-  .lobby .mark {
-    width: 34px;
-    height: 34px;
-  }
   .top {
     gap: 8px;
   }
@@ -728,6 +633,236 @@ body:has(dialog[open]) {
   }
   .lobby {
     grid-template-rows: auto 1fr auto;
+  }
+}
+/* The poster and the moving plate use the same optical centre as the lens. */
+.lobby.apartment {
+  --lime: #adff00;
+  z-index: 1;
+  overflow: hidden;
+  height: 100dvh;
+  grid-template-rows: 1fr;
+  place-items: center;
+  padding: 0;
+}
+.apartment #stage {
+  background: #201913;
+}
+.apartment #stage :is(img, video) {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.apartment .veil {
+  background:
+    radial-gradient(ellipse at center, #10091670, transparent 72%),
+    linear-gradient(0deg, #12070b61, transparent 42%, #0c070929);
+}
+.apartment .top {
+  position: absolute;
+  z-index: 1;
+  top: max(4svh, 12px, env(safe-area-inset-top));
+  right: max(4vw, 16px, env(safe-area-inset-right));
+  width: auto;
+  gap: 11px;
+}
+.apartment .top .round,
+.apartment dialog .close {
+  border: 1px solid #ffffff4d;
+  box-shadow:
+    inset 1px 1px 1px #ffffff7d,
+    inset -1px -1px 1px #c5e9ff44,
+    0 5px 17px #08081320;
+  background:
+    radial-gradient(ellipse at 30% -20%, #ffffff73, transparent 53%),
+    linear-gradient(158deg, #ffffff17, #110c1659 67%, #c5e9ff39);
+  -webkit-backdrop-filter: blur(14px) saturate(145%);
+  backdrop-filter: blur(14px) saturate(145%);
+}
+.apartment .round:hover:not(:disabled),
+.apartment .round:focus-visible {
+  color: #f1ffd2;
+  background-color: #00401275;
+}
+.apartment #menu-sound[aria-pressed='false'] {
+  color: #ffc4d8;
+}
+.apartment .title-block {
+  isolation: isolate;
+  position: relative;
+  display: grid;
+  justify-items: center;
+  gap: clamp(16px, 4.6svh, 52px);
+}
+.apartment .title-block canvas {
+  position: absolute;
+  pointer-events: none;
+  z-index: -1;
+}
+.apartment h1 {
+  position: relative;
+  width: min(84vw, 74svh, 790px);
+  line-height: 0;
+  filter: drop-shadow(0 3px 4px #0b0818a1);
+}
+.apartment h1 img {
+  display: block;
+  width: 100%;
+  aspect-ratio: 139/104;
+  opacity: 0;
+}
+.apartment h1:before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  -webkit-mask: var(--letters) center/contain no-repeat;
+  mask: var(--letters) center/contain no-repeat;
+  background: linear-gradient(
+    155deg,
+    #f3ffff 4%,
+    #88d9f194 22%,
+    #faffffdf 39%,
+    #8a74bb88 53%,
+    #eefffdd9 62%,
+    #ccff847d 88%,
+    white
+  );
+  -webkit-backdrop-filter: blur(4px) saturate(145%);
+  backdrop-filter: blur(4px) saturate(145%);
+}
+.apartment :is(#quick-play, .play-lens) {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  position: relative;
+  gap: 12px;
+  border-radius: 99px;
+  width: clamp(209px, 20vw, 304px);
+  height: clamp(56px, 8.4svh, 76px);
+  color: #fff;
+  border: 0;
+  letter-spacing: -0.035em;
+  font-size: clamp(21px, 1.9vw, 28px);
+  font-weight: 600;
+  text-shadow: 0 1px 4px #0008;
+  background: linear-gradient(161deg, #ffffff4d, #0a080979 54%, #ffffff30);
+  box-shadow:
+    inset 0 1px 2px #ffffffb0,
+    0 10px 30px #14081444;
+  -webkit-backdrop-filter: blur(14px);
+  backdrop-filter: blur(14px);
+  transition: box-shadow 0.18s;
+}
+.apartment .optical h1:before {
+  display: none;
+}
+.apartment .optical #quick-play {
+  background: transparent;
+  box-shadow: 0 9px 24px #09030b36;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+.apartment :is(#quick-play, .play-lens) svg {
+  width: 0.86em;
+  height: 0.86em;
+  color: #adff00;
+  filter: drop-shadow(0 1px 4px #0007);
+}
+.apartment #quick-play:hover {
+  box-shadow:
+    inset 0 0 20px #d2ff9b42,
+    0 10px 32px #08051055;
+}
+.apartment #quick-play:active {
+  transform: none;
+}
+.apartment.breaking .title-block > :is(h1, button) {
+  opacity: 0;
+  pointer-events: none;
+}
+.apartment.breaking .top {
+  opacity: 0;
+  transition: opacity 0.19s ease-in;
+}
+.apartment .splinter {
+  position: absolute;
+  pointer-events: none;
+}
+.apartment .splinter h1:before,
+.apartment .splinter .play-lens {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+.apartment.breaking #stage {
+  opacity: 0;
+  transition: opacity 0.31s ease-in 0.32s;
+}
+.apartment :focus-visible,
+.game :focus-visible {
+  outline-color: #adff00;
+}
+.game .pause-actions .primary {
+  background: #f1ffd2;
+  color: #004012;
+}
+.game .pause-actions .primary:hover:not(:disabled) {
+  background: #adff00;
+}
+#start:has(.loading-mug) {
+  justify-items: center;
+  gap: clamp(3px, 1.5svh, 14px);
+  color: #f1ffd2;
+  letter-spacing: -0.02em;
+  font-size: clamp(16px, 1.65vw, 21px);
+  line-height: 1.32;
+  font-weight: 550;
+  background: radial-gradient(ellipse at 50% 45%, #332620, #110e11 66%);
+}
+#start:has(.loading-mug):after {
+  display: none;
+}
+#start .loading-mug {
+  position: relative;
+  width: min(85vw, 47svh, 338px);
+  aspect-ratio: 300/210;
+}
+#start .loading-mug div {
+  position: absolute;
+  inset: 0;
+}
+#start .loading-mug svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  fill: black;
+  stroke: none;
+  overflow: visible;
+}
+#start span {
+  max-width: 21em;
+  text-wrap: balance;
+}
+@media (max-height: 620px) {
+  .apartment .title-block {
+    gap: 4svh;
+  }
+  .apartment h1 {
+    width: min(82vw, 74svh);
+  }
+  .apartment :is(#quick-play, .play-lens) {
+    height: clamp(44px, 13svh, 58px);
+    width: clamp(158px, 27vw, 235px);
+    font-size: 19px;
+  }
+}
+@media (max-aspect-ratio: 1/1) {
+  .apartment h1 {
+    width: min(84vw, 68svh);
+  }
+  .apartment :is(#quick-play, .play-lens) {
+    width: clamp(158px, 61vw, 265px);
   }
 }
 @media (prefers-reduced-motion: reduce) {

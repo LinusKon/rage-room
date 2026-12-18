@@ -10,20 +10,21 @@ export function dress(material, finish) {
   material.metalness = 0;
   if (finish === 'Leather' || finish === 'Suede') {
     material.defines.WORK_HIDE = 1;
-    material.color.setHex(finish === 'Leather' ? 0x523a32 : 0x46332d);
-    material.roughness = finish === 'Leather' ? 0.475 : 0.59;
+    if (finish === 'Leather') material.defines.FINGER_HIDE = 1;
+    material.color.setHex(finish === 'Leather' ? 0x694c3d : 0x564136);
+    material.roughness = finish === 'Leather' ? 0.55 : 0.67;
   } else if (finish === 'Welt' || finish === 'Thread') {
-    material.color.setHex(finish === 'Welt' ? 0x341e19 : 0x90644d);
+    material.color.setHex(finish === 'Welt' ? 0x40281e : 0xb48860);
   } else if (finish === 'Sweatshirt' || finish === 'Rib') {
     material.defines.WORK_KNIT = 1;
-    material.color.setHex(finish === 'Rib' ? 0x393839 : 0x4a4d50);
+    material.color.setHex(finish === 'Rib' ? 0x474747 : 0x52565a);
   }
 }
 
 // All tailoring is in bind space and done once. Keep the UVs and the scanned
 // grain. The two sleeves share the baked cloth, not the pose or the skinning.
 export function tailor({ geometry: g, bay }, finish) {
-  const { position: p, uv } = g.attributes,
+  const { position: p, uv, normal } = g.attributes,
     colors = new Float32Array(3 * p.count);
   const finger = bay && finish === 'Leather',
     sleeve = finish === 'Sweatshirt' || finish === 'Rib';
@@ -38,14 +39,28 @@ export function tailor({ geometry: g, bay }, finish) {
       // U is distance along the curved glove finger; V goes around it.
       const u = uv.getX(i),
         a = uv.getY(i) * 2 * Math.PI;
-      const axis = u + 0.009 * Math.cos(a * 2 + bay) + 0.004 * Math.sin(5 * a + bay);
+      const axis = u + 0.014 * Math.cos(a * 2 + bay) + 0.005 * Math.sin(5 * a + bay) + 0.004 * (bay - 3);
       const valley =
         ridge((axis - 0.315) / 0.013) + ridge((axis - 0.596) / 0.012) + 0.6 * ridge((axis - 0.648) / 0.009);
-      const raised = ridge((axis - 0.344) / 0.024) + ridge((axis - 0.565) / 0.022);
+      const raised = ridge((axis - 0.344) / 0.026) + ridge((axis - 0.565) / 0.028);
       const tip = smoothstep(axis, 0.69, 0.733),
         side = Math.abs(Math.sin(a));
-      // Reinforced wrap at the end, soft edge wear, compression in the webs.
-      v = (1.13 + 0.18 * raised - 0.4 * valley - 0.23 * tip) * (1 - 0.37 * side ** 6);
+      // Box the knuckles and round the padded end into a flatter contact
+      // face. The inside of a flexion fold gathers more than the outside.
+      const inside = 0.5 + (bay === 1 ? 0.5 : -0.5) * Math.cos(a);
+      const pad = ridge((u - 0.805) / 0.092),
+        ease = smoothstep(u, 0.08, 0.22);
+      const relief =
+        ease *
+        (0.0013 * raised -
+          (0.00072 + 0.00064 * inside) * valley +
+          0.00084 * Math.sin(2 * a) ** 2 +
+          0.0017 * pad * (1 - inside) -
+          0.00075 * inside ** 5);
+      x += normal.getX(i) * relief;
+      y += normal.getY(i) * relief;
+      z += normal.getZ(i) * relief;
+      v = (1.07 + 0.16 * raised - 0.42 * valley - 0.1 * tip) * (1 - 0.29 * side ** 6);
       v *= 0.49 + 0.51 * smoothstep(u, 0.04, 0.31);
       // The middle fingers shade one another along the two flattened sides.
       if (bay > 1) {
@@ -57,7 +72,7 @@ export function tailor({ geometry: g, bay }, finish) {
       b -= 0.11 * tip;
       if (bay > 1) {
         const center = height[bay];
-        y = center + (y - center) * (1 - 0.06 * valley - 0.043 * tip + 0.052 * raised);
+        y = center + (y - center) * (1 + 0.047 * pad - 0.064 * valley + 0.043 * raised);
       }
     } else if (sleeve) {
       const a = Math.atan2(y, x);
@@ -75,7 +90,13 @@ export function tailor({ geometry: g, bay }, finish) {
         y += d * Math.sin(a);
         v = (0.69 + 0.31 * smoothstep(z, 0.043, 0.078)) * (1 + ease * (0.17 * lips - 0.39 * folds));
       } else if (finish === 'Rib') {
-        v = (0.87 + 0.18 * Math.cos(48 * a)) * (0.52 + 0.48 * smoothstep(z, 0.004, 0.023));
+        const hem = z + 0.0018 * Math.sin(3 * a) - 0.032;
+        const roll = ridge(hem / 0.0046),
+          crease = ridge((hem + 0.005) / 0.0026);
+        const fullness = 1 + 0.068 * roll - 0.045 * crease + 0.014 * Math.sin(7 * a + 90 * z);
+        x *= fullness;
+        y *= fullness;
+        v = (0.96 + 0.16 * roll - 0.42 * crease) * (0.52 + 0.48 * smoothstep(z, 0.004, 0.023));
       }
     } else if (finish === 'Suede') {
       const web = smoothstep(-z, 0.038, 0.068) * (1 - smoothstep(x, 0.012, 0.039));
@@ -98,11 +119,12 @@ export function tailor({ geometry: g, bay }, finish) {
 }
 
 // A power grip on an axe puts the thumb opposite the can's trigger grip.
-// Loft both sides of the glove in the can's frame, in mm. Only the index
-// moves relative to the cylinder; its pad and the valve share the same travel.
+// Loft the glove in physical mm. The valve moves vertically under the index;
+// the three lower pads and opposing thumb roll onto the cylindrical wall.
 export function sprayGlove(leather) {
   const positions = [],
     pressed = [],
+    loose = [],
     tint = [],
     uv = [],
     indices = [];
@@ -141,19 +163,44 @@ export function sprayGlove(leather) {
         const seam = ridge((s - 0.58) / 0.115),
           lip = ridge((s - 0.73) / 0.11);
         const ease = smoothstep(width, 1, 9);
-        const d = (0.52 * lip - 0.64 * seam - 1.08 * tuck) * ease;
+        const d = (0.57 * lip - 0.62 * seam - 1.14 * tuck + 1.15 * (2 * c * s) ** 2) * ease;
         p.copy(center)
           .addScaledVector(side, c * (width + d))
           .addScaledVector(up, s * (depth + d));
-        if (index && t > 4.4) p.y = Math.max(p.y, 84.5);
-        const travel = index ? 3.2 * smoothstep(t, 0.7, 4.35) : 0;
+        const radius = Math.hypot(p.x, p.z);
+        let dx = 0,
+          dy = 0,
+          dz = 0,
+          open = 0;
+        if (index) {
+          // Only flatten the underside that bears on the 19.4 mm button.
+          // Ease out into the fingertip, leaving the forward orifice clear.
+          const contact = 1 - smoothstep(radius, 9.7, 17);
+          p.y += Math.max(0, 84.5 - p.y) * contact;
+          const bend = smoothstep(t, 0.55, 4.65);
+          dy = -3.2 * bend - 0.85 * bend * smoothstep(p.y, 86, 99);
+          dx = 0.5 * bend * (1 - contact) * c;
+        } else {
+          // Shape a shallow cylindrical contact patch instead of burying
+          // the inner half of each pad in the steel. The shoulder tapers.
+          const wall = 28.6 - 10 * smoothstep(p.y, 46, 60) - 6 * smoothstep(p.y, 60, 68);
+          const bear = smoothstep(u, 0.06, 0.48);
+          const fit = Math.max(1, (wall - 0.2) / radius);
+          p.x *= fit;
+          p.z *= fit;
+          const press = bear * (0.008 + 0.026 * smoothstep(radius, wall, wall + 11));
+          dx = -press * p.x;
+          dz = -press * p.z;
+          dy = bear * (section === 2 ? -1.7 : section === 1 ? 0 : 0.72 * s);
+          open = bear * (section === 1 ? 0.025 : section === 2 ? 0.2 : 0.16);
+        }
         positions.push(p.x * 0.001, p.y * 0.001, p.z * 0.001);
-        pressed.push(p.x * 0.001, (p.y - travel) * 0.001, p.z * 0.001);
+        pressed.push(dx * 0.001, dy * 0.001, dz * 0.001);
+        loose.push(open * p.x * 0.001, 0, open * p.z * 0.001);
         // Keep the panel number outside the unit interval so the shader
         // can run a seam around the thumb saddle, not around every digit.
         uv.push((length * u) / 64, 2 * section + j / sides);
-        const occlusion =
-          1 - 0.55 * (1 - smoothstep(Math.hypot(p.x, p.z), 27, 37)) * (1 - smoothstep(p.y, 46, 68));
+        const occlusion = 1 - 0.57 * (1 - smoothstep(radius, 28, 39)) * (1 - smoothstep(p.y, 46, 68));
         const v = dye * occlusion * (1 + ease * (0.12 * lip - 0.34 * tuck - 0.32 * seam));
         tint.push(v, v, v);
         if (i && j) {
@@ -167,73 +214,79 @@ export function sprayGlove(leather) {
   // Heel, palm and thumb saddle. The heel disappears under the ribbed cuff.
   panel(
     [
-      [62, -42, 35, 22, 16],
-      [58, -30, 25, 30, 26],
-      [53, -10, 13, 27, 34],
-      [49, 12, 6, 22, 38],
-      [46, 33, 4, 19, 35],
-      [44, 46, 5, 17, 29],
-      [43, 58, 8, 14, 22],
-      [43, 69, 12, 1],
+      [61, -43, 29, 22, 20],
+      [57, -29, 24, 30, 28],
+      [51, -10, 11, 27, 35],
+      [48, 13, 4, 24, 39],
+      [44, 33, 2, 21, 38],
+      [41, 47, 3, 20, 33],
+      [38, 57, 6, 17, 25],
+      [35, 65, 10, 14, 17],
+      [32, 71, 13, 1],
     ],
     front,
-    [1.27, 1.65, 4.9],
-    0.86,
+    [1.27, 1.65, 4.9, 5.2],
+    0.89,
     1,
   );
   panel(
     [
-      [60, -29, 21, 13],
-      [49, -17, 29, 23, 22],
-      [36, -3, 34, 24, 20],
-      [21, 9, 37, 19, 16],
-      [6, 14, 39, 14, 14],
-      [-7, 19, 38, 13, 12],
-      [-16, 21, 34, 10],
-      [-21, 21, 31, 0.7],
+      [57, -25, 22, 14],
+      [48, -10, 28, 23, 22],
+      [36, 6, 32, 23, 20],
+      [23, 18, 36, 18, 16],
+      [9, 26, 39, 14.5, 14],
+      [-5, 30, 39, 13, 13],
+      [-16, 31, 35, 11, 12],
+      [-22, 30, 31, 8],
+      [-26, 29, 28, 0.7],
     ],
     front,
-    [2.1, 3.45, 4.82, 5.2],
+    [2.1, 3.45, 4.86, 5.2],
     1,
     2,
   );
   for (let i = 0; i < 3; i++) {
-    const y = 31 - 23 * i,
-      r = 11.65 - i * 0.95;
+    const y = 38 - i * 21.5,
+      r = 11.7 - i * 0.94;
+    // The middle finger reaches farthest around; the pinky ends on the
+    // flank. Splay them at the knuckles but converge towards the thumb.
     panel(
       [
-        [47, y - 4, -8, r + 4],
-        [36, y, -26, r + 1],
+        [47, y - 6, -8, r + 4],
+        [35, y, -26, r + 1],
         [15, y + 2, -38, r],
         [-9, y + 1, -39, r],
-        [-29, y - 2, -26, r],
-        [-36 + i * 2, y - 4, -10, r],
-        [-35 + i * 2, y - 5, 0, r * 0.78],
-        [-32 + i * 2, y - 5, 6, 0.5],
+        [-30, y - 3, -27, r],
+        [-39 + i, y - 5, -8, r],
+        [-38 + i, y - 5 + 2 * i, 6 - 5 * i, r * 0.99],
+        [-33 - i, y - 6 + 2 * i, 17 - 6 * i, r * 0.82],
+        [-28 - 2 * i, y - 7 + 2 * i, 23 - 6 * i, 0.6],
       ],
       vertical,
-      [2.42, 4.1],
-      0.78,
+      [2.2 + 0.12 * i, 4.3, 5.91],
+      0.94,
     );
   }
-  // The knuckle sits behind the actuator. Extend the middle and distal
-  // phalanges across it instead of hooking the fingertip over the far edge.
+  // Broad MCP at the shoulder, a short oblique rise, then the distal
+  // phalanx lying across the actuator. Keep the nail-side crown low.
   panel(
     [
-      [45, 42, 5, 17, 19],
-      [45, 56, 12, 16, 17],
-      [42, 67, 18, 14, 15],
-      [34, 78, 19, 12.5, 13],
-      [24, 87, 15, 12.6],
-      [12, 93, 8, 11.5],
-      [1, 95, 1, 11.3],
-      [-7, 95, -5, 10.5],
-      [-12, 95, -9, 8],
-      [-16, 95, -11, 0.5],
+      [44, 39, 2, 16, 19],
+      [40, 53, 10, 18, 19],
+      [32, 65, 18, 16, 16],
+      [25, 76, 21, 14, 14],
+      [18, 85, 18, 13, 13],
+      [12, 90, 12, 11.8, 12.5],
+      [5, 93, 5, 11.3, 11.9],
+      [-2, 94, 0, 10.8, 11.4],
+      [-7, 94, -4, 8.8, 9.4],
+      [-10, 93, -6, 5],
+      [-11, 92, -7, 0.5],
     ],
     front,
-    [1.85, 2.21, 4.02, 4.31, 5.5],
-    1.03,
+    [1.78, 2.16, 3.82, 4.14, 6.19],
+    1.06,
     3,
   );
   const g = new T.BufferGeometry();
@@ -242,7 +295,11 @@ export function sprayGlove(leather) {
   g.setAttribute('uv', new T.Float32BufferAttribute(uv, 2));
   g.setIndex(indices);
   g.computeVertexNormals();
-  g.morphAttributes.position = [new T.Float32BufferAttribute(pressed, 3)];
+  g.morphTargetsRelative = true;
+  g.morphAttributes.position = [
+    new T.Float32BufferAttribute(pressed, 3),
+    new T.Float32BufferAttribute(loose, 3),
+  ];
   const hide = leather.clone();
   hide.defines = { ...leather.defines, TRIGGER_GLOVE: 1 };
   hide.onBeforeCompile = leather.onBeforeCompile;
@@ -285,13 +342,35 @@ export function palmPanel(hide) {
   }
   palm.computeVertexNormals();
   pad(new T.SphereGeometry(1, 24, 16).scale(0.032, 0.032, 0.021), 0x493729, 0.002, 0.003, -0.002, 0, 0, 0);
-  const cuff = (r, h) => new T.CylinderGeometry(r, r + 0.001, h, 48).rotateX(-Math.PI / 2).scale(1, 0.94, 1);
-  pad(cuff(0.035, 0.019), 0x383c3e, 0.001, 0.002, 0, 0, 0, 0);
-  for (const z of [-0.008, 0.008]) pad(cuff(0.0357, 0.0016), 0x222627, 0.001, 0.002, z, 0, 0, 0);
-  // Stitched canvas pull loop and two short woven bars, not printed text.
-  pad(new T.BoxGeometry(0.004, 0.019, 0.027), 0x272a2a, -0.033, 0.008, 0.002, 0, 0.15, -0.21);
-  for (const z of [-0.004, 0.001])
-    pad(new T.BoxGeometry(0.001, 0.012, 0.002), 0xcc883c, -0.0355, 0.008, z, 0, 0.15, -0.21);
+  // A curved leather binding rolls over the gathered knit, with a short
+  // webbing pull on the inside of the wrist. Bake both into the palm draw.
+  const profile = [
+    [33, -11],
+    [37, -10],
+    [38, -8],
+    [38, -6],
+    [37.6, -5],
+    [38.5, 6],
+    [39.7, 7],
+    [40, 9],
+    [39, 11],
+    [37, 12],
+    [34, 10],
+    [33, -11],
+  ];
+  const cuff = new T.LatheGeometry(
+    profile.map(([r, z]) => new T.Vector2(r * 0.001, z * 0.001)),
+    56,
+  );
+  cuff.rotateX(Math.PI / 2).scale(1, 0.94, 1);
+  pad(cuff, 0x544439, 0.001, 0.002, 0, 0, -0.09, 0);
+  for (const z of [-0.006, 0.0075]) {
+    const rim = new T.TorusGeometry(z < 0 ? 0.038 : 0.0395, 0.00087, 6, 56).scale(1, 0.94, 1);
+    pad(rim, 0x2b211b, 0.001 - 0.09 * z, 0.002, z, 0, -0.09, 0);
+  }
+  pad(new T.BoxGeometry(0.005, 0.02, 0.03), 0x333537, -0.037, 0.008, 0.002, 0, 0.12, -0.21);
+  for (const z of [-0.005, 0.001])
+    pad(new T.BoxGeometry(0.001, 0.013, 0.0025), 0xd89a4a, -0.04, 0.008, z, 0, 0.12, -0.21);
   const geometry = mergeGeometries(parts);
   const { position, uv } = geometry.attributes;
   for (let i = 0; i < position.count; i++) {

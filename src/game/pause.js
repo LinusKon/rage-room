@@ -110,7 +110,7 @@ export function createPause(game) {
         toggleFullscreen();
         return;
       }
-      if (e.key !== 'Escape' || game.querySelector('.choosing-tool')) return;
+      if (e.key !== 'Escape') return;
       // Do not dismiss a new menu on a repeated Escape.
       if (paused) {
         if (e.repeat || echo() || failed) e.preventDefault();
@@ -123,13 +123,13 @@ export function createPause(game) {
   );
   dialog.addEventListener('cancel', (e) => {
     e.preventDefault();
-    if (!echo()) resume(false);
+    if (!echo()) resume(true);
   });
   // Some browsers close a modal after repeated Escape without a cancellable event.
   dialog.addEventListener('close', () => {
     if (!paused) return;
     if (failed || echo()) open();
-    else resume(false);
+    else resume(true);
   });
   document.addEventListener('pointerlockchange', () => {
     const now = document.pointerLockElement === canvas;

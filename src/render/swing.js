@@ -499,7 +499,7 @@ export function createSwing(view, stage) {
             : 0.72;
   }
   let sun, eye;
-  function pose(age, brightness, gait, camera, clock) {
+  function pose(age, brightness, gait, camera, clock, reduced) {
     if (rig.receiveSun) {
       sun ??= stage.getObjectByProperty('isDirectionalLight', true);
       eye = camera;
@@ -511,7 +511,22 @@ export function createSwing(view, stage) {
       const rotation = rig.scene.environmentRotation;
       rotation.set(-rotation.x, -rotation.y, -rotation.z, rotation.order);
     }
-    return rig.update(age, brightness, gait, resistance, camera, clock);
+    return rig.update(age, brightness, gait, resistance, camera, clock, reduced);
+  }
+  // Roll around the centre ray only. Culling, reflections and contact lighting
+  // see the same eye, but never feed a rotated pose back to controls or picks.
+  const aim = new THREE.Quaternion();
+  function withVibration(camera, render) {
+    if (!rig.roll) return render();
+    aim.copy(camera.quaternion);
+    camera.rotateZ(rig.roll);
+    camera.updateMatrixWorld();
+    try {
+      render();
+    } finally {
+      camera.quaternion.copy(aim);
+      camera.updateMatrixWorld();
+    }
   }
   function draw(renderer) {
     if (sun?.shadow.map) rig.receiveSun(sun, eye);
@@ -530,6 +545,7 @@ export function createSwing(view, stage) {
     impact,
     pose,
     draw,
+    withVibration,
     contact: HIT,
     recovery: END,
     setTool(id, clock) {
@@ -538,8 +554,14 @@ export function createSwing(view, stage) {
     setActive(value) {
       rig.setActive?.(value);
     },
-    contactLoad(value, through = false) {
-      rig.contact?.(value, through);
+    setSpray(choice) {
+      rig.setSpray(choice);
+    },
+    shake(now) {
+      rig.shake(now);
+    },
+    contactLoad(value, through = false, normal) {
+      rig.contact?.(value, through, normal);
     },
     reset() {
       index = -1;
