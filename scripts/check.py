@@ -224,6 +224,21 @@ def check_spray(page):
             'Holding the spray can must paint without damaging the surface')
 
 
+def switch_radio(page, key, genre):
+    # The page has already reached networkidle. Waiting for that load state
+    # again can exit before the new stream starts and abort it on navigation.
+    with page.expect_request_finished(
+        lambda req: req.resource_type == 'media' and urlsplit(req.url).path.endswith('.mp3')
+    ) as transfer:
+        page.keyboard.press(key)
+    song = page.evaluate('__rage().radio')
+    require(song['genre'] == genre and Path(urlsplit(transfer.value.url).path).name.startswith(song['track'] + '-'),
+            f'Unexpected radio stream after {key}')
+    page.wait_for_function('track => __rage().radio.track === track && __rage().radio.playing',
+                           arg=song['track'], polling=50)
+    return song
+
+
 def smoke(root, packed_parts, screenshot):
     from playwright.sync_api import sync_playwright
     with PreviewServer(('127.0.0.1', 0), lambda *args: Handler(*args, directory=root)) as server, sync_playwright() as pw:
@@ -316,20 +331,14 @@ def smoke(root, packed_parts, screenshot):
             }''')
             require(renderer, 'Lost WebGL context')
             print(f'WebGL: {renderer}', flush=True)
-            page.wait_for_load_state('networkidle')
             # A number key switches stations without opening the tool wheel.
             current = page.evaluate('__rage().radio')
-            page.keyboard.press('r')
-            song = page.evaluate('__rage().radio')
+            song = switch_radio(page, 'r', 'spray')
             title = page.locator('#radio-title')
-            require(song['genre'] == 'spray' and song['track'] != current['track']
-                    and title.is_visible() and song['title'] in title.inner_text(),
+            require(song['track'] != current['track'] and title.is_visible() and song['title'] in title.inner_text(),
                     'R did not announce the next spray track')
-            page.wait_for_load_state('networkidle')
-            page.keyboard.press('1')
-            require(page.evaluate('__rage().radio.genre === "lofi"') and not title.is_visible(),
-                    'A spray track remained on screen after switching to the axe')
-            page.wait_for_load_state('networkidle')
+            switch_radio(page, '1', 'drill')
+            require(not title.is_visible(), 'A spray track remained on screen after switching to the axe')
             page.keyboard.press('Escape')
             page.locator('#menu').click()
             page.locator('#quick-play').wait_for()

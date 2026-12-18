@@ -4,7 +4,7 @@
 
 **[Play Rage Room](https://linuskon.github.io/rage-room/)** · [Controls](#controls) · [Run locally](#run-locally) · [Credits](public/assets/licenses.txt)
 
-Pick up the spray can to switch from Lo-Fi to West Coast hip-hop. Spray a line across the desk and the mug. Hit the mug with the axe and watch the paint go with the pieces. Undo the hit, switch to the chainsaw and cut through the desk instead.
+Pick up the spray can to switch from drill to West Coast hip-hop. Spray a line across the desk and the mug. Hit the mug with the axe and watch the paint go with the pieces. Undo the hit, switch to the chainsaw and cut through the desk instead.
 
 Rage Room is a first-person physics sandbox in a furnished apartment. It runs in your browser with Three.js and Rapier. No account, installation or API key required. Use a recent browser with WebGL 2 and WebAssembly. The menu plays a 3.6 MB tour of the painted apartment. With reduced motion enabled, it loads a still image instead. If the browser blocks the intro, click the speaker to enable sound. Starting the game loads about 125 MB of game data. Radio tracks load on demand.
 
@@ -30,11 +30,11 @@ Keep the chainsaw or drill on a surface to work through it. The spray can only p
 
 On a touchscreen, drag the left stick to move and swipe the room to look around. Tap the tool icon to switch. Tap the swatch to choose paint and a cap, then tap Done. Aim with the dot, then tap to hit or hold and drag to paint.
 
-The Lo-Fi and West Coast stations each play three tracks. Put the spray can away to resume Lo-Fi where you left off. The sound switch mutes music and effects together.
+The drill and West Coast stations each play three tracks. Put the spray can away to resume your drill track where you left off. The sound switch mutes music and effects together.
 
 ## Run locally
 
-Use Node.js 24, npm and Python 3.11 or newer. The first setup downloads the [apartment pack](https://github.com/LinusKon/rage-room/releases/tag/apartment-v5) from GitHub Releases and verifies its SHA-256 before installing it in `content/`.
+Use Node.js 24, npm and Python 3.11 or newer. The first setup downloads the [apartment pack](https://github.com/LinusKon/rage-room/releases/tag/apartment-v6) from GitHub Releases and verifies its SHA-256 before installing it in `content/`.
 
 ```sh
 git clone https://github.com/LinusKon/rage-room.git
@@ -44,7 +44,7 @@ npm run assets
 npm run dev
 ```
 
-Open the local URL printed by Vite. If you already downloaded the pack, use `npm run assets -- /path/to/apartment-v5.zip` instead of `npm run assets`. When upgrading from an older pack, move the entire `content/` folder aside first. Mixing packs can include obsolete assets in a build.
+Open the local URL printed by Vite. If you already downloaded the pack, use `npm run assets -- /path/to/apartment-v6.zip` instead of `npm run assets`. When upgrading from an older pack, move the entire `content/` folder aside first. Mixing packs can include obsolete assets in a build.
 
 `npm test` runs the physics, materials and controls tests. `npm run build` creates a static site in `dist/`. Serve it with `npm run preview` rather than opening the HTML as a file.
 
@@ -61,4 +61,4 @@ Open the local URL printed by Vite. If you already downloaded the pack, use `npm
 
 The original game source code is available under the [MIT License](LICENSE). The apartment pack, music, artwork and the fal mark are not covered by that grant. The pack includes its own credits and is provided for use with Rage Room.
 
-[Three.js](https://threejs.org/) is MIT-licensed. [Rapier](https://rapier.rs/) uses Apache-2.0. The surface shaders adapt [Gökay Aydoğan’s GLSL Studies](https://github.com/gokayfem/glsl-studies) and David Hoskins’ *Hash without Sine*. The radio includes tracks made with MiniMax Music 3 and Suno v6. See the [sound credits and third-party licenses](public/assets/licenses.txt) for the individual recordings and license texts.
+[Three.js](https://threejs.org/) is MIT-licensed. [Rapier](https://rapier.rs/) uses Apache-2.0. The surface shaders adapt [Gökay Aydoğan’s GLSL Studies](https://github.com/gokayfem/glsl-studies) and David Hoskins’ *Hash without Sine*. The menu theme and both radio stations use music made with Suno v6. See the [sound credits and third-party licenses](public/assets/licenses.txt) for the individual recordings and license texts.

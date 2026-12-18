@@ -9,12 +9,12 @@ from pathlib import Path
 from urllib.request import urlopen
 
 ROOT = Path(__file__).resolve().parents[1]
-URL = 'https://github.com/LinusKon/rage-room/releases/download/apartment-v5/apartment-v5.zip'
-SHA256 = 'c8d690ca0d48efa4a93ef61394022b41c5ed1ae85657f4b5eb46e3f7ca720f71'
-SIZE = 128_282_391
+URL = 'https://github.com/LinusKon/rage-room/releases/download/apartment-v6/apartment-v6.zip'
+SHA256 = 'eca43a928d5b4ab5f5a49392c6410fac2c8fea17833986a45e2d316f1d9727c3'
+SIZE = 129_418_494
 ENTRY = re.compile(r'(?:apartment/[A-Za-z0-9_-]+\.(?:bin|webp|json)|audio/[A-Za-z0-9_-]+\.(?:wav|mp3)|'
                    r'foyer/(?:flight\.webm|(?:flight|masthead)\.webp|contacts\.(?:json|wav)|'
-                   r'(?:leanback|westside|quiet-hours|last-train|curbside|drop-cloth|hairline)\.mp3)|CREDITS\.txt)')
+                   r'(?:wear-and-tear|stud-finder|deadbolt|double-parked|curbside|drop-cloth|glass-tax)\.mp3)|CREDITS\.txt)')
 
 
 def install(archive_path):
@@ -53,7 +53,7 @@ def install(archive_path):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('archive', nargs='?', type=Path, help='Use a downloaded apartment-v5.zip')
+    parser.add_argument('archive', nargs='?', type=Path, help='Use a downloaded apartment-v6.zip')
     args = parser.parse_args()
     try:
         install(args.archive)

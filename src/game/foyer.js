@@ -1,11 +1,10 @@
 import { createMenuGlass } from './menu-glass.js';
 import { createMenuMusic } from './menu-music.js';
-import { renderMenuScore } from './menu-score.js';
 import { loadingMug } from './loading-mug.js';
 import flight from '../../content/foyer/flight.webm?url&no-inline';
 import poster from '../../content/foyer/flight.webp?url&no-inline';
 import masthead from '../../content/foyer/masthead.webp?url&no-inline';
-import intro from '../../content/foyer/hairline.mp3?url&no-inline';
+import intro from '../../content/foyer/glass-tax.mp3?url&no-inline';
 
 async function loadIntro(signal, context) {
   const response = await fetch(intro, { signal });
@@ -48,8 +47,7 @@ export function createFoyer(lobby) {
   reduced.addEventListener('change', motion, options);
   document.addEventListener('visibilitychange', motion, options);
   motion();
-  const score = history.state?.encore ? renderMenuScore : loadIntro;
-  createMenuMusic(lobby.querySelector('#menu-sound'), document.querySelector('#sound'), score, events.signal);
+  createMenuMusic(lobby.querySelector('#menu-sound'), document.querySelector('#sound'), loadIntro, events.signal);
   return async (event, audio, loading) => {
     events.abort();
     video.pause();

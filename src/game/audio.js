@@ -1,10 +1,10 @@
 import { isCloth } from '../physics/joints.js';
 import { RESONANCE_RATE, resonanceFrames, resonate } from '../physics/instruments.js';
 import { createRadio } from './radio.js';
-import leanback from '../../content/foyer/leanback.mp3?url&no-inline';
-import quietHours from '../../content/foyer/quiet-hours.mp3?url&no-inline';
-import lastTrain from '../../content/foyer/last-train.mp3?url&no-inline';
-import westside from '../../content/foyer/westside.mp3?url&no-inline';
+import wearAndTear from '../../content/foyer/wear-and-tear.mp3?url&no-inline';
+import studFinder from '../../content/foyer/stud-finder.mp3?url&no-inline';
+import deadbolt from '../../content/foyer/deadbolt.mp3?url&no-inline';
+import doubleParked from '../../content/foyer/double-parked.mp3?url&no-inline';
 import curbside from '../../content/foyer/curbside.mp3?url&no-inline';
 import dropCloth from '../../content/foyer/drop-cloth.mp3?url&no-inline';
 import contactsUrl from '../../content/foyer/contacts.wav?url&no-inline';
@@ -64,10 +64,10 @@ const BREAK = 3;
 const CONTACT = 4;
 const MASTER_GAIN = 0.68;
 const MUSIC = {
-  leanback,
-  'quiet-hours': quietHours,
-  'last-train': lastTrain,
-  westside,
+  'wear-and-tear': wearAndTear,
+  'stud-finder': studFinder,
+  deadbolt,
+  'double-parked': doubleParked,
   curbside,
   'drop-cloth': dropCloth,
 };
