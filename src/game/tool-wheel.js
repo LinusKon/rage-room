@@ -81,7 +81,7 @@ function sector({ id, name, effect, icon }, i) {
   </g>`;
 }
 
-export function createToolWheel({ stage, canvas, enabled, openChange, select, can, applySpray }) {
+export function createToolWheel({ stage, canvas, enabled, openChange, trackMovement, select, can, applySpray }) {
   stage.insertAdjacentHTML(
     'beforeend',
     `
@@ -276,6 +276,7 @@ export function createToolWheel({ stage, canvas, enabled, openChange, select, ca
       consume(e);
       if (held && (e.code === 'Enter' || e.code === 'Space')) return;
       if (e.code.startsWith('Arrow')) x = y = 0;
+      else if (trackMovement(e)) return;
       if (painting) {
         paint.key(e);
         return;

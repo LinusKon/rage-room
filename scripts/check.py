@@ -116,6 +116,34 @@ def check_title(page):
             'Unexpected level selection or import')
 
 
+def check_wheel_walk(page):
+    # Change direction before releasing Q. Opposed keys must cancel until
+    # the old key comes up, then only the newly held direction should move.
+    keys = page.keyboard
+    for old, new in [('s', 'w'), ('w', 's'), ('a', 'd'), ('d', 'a')]:
+        start = page.evaluate('__rage().feet')
+        keys.down(old)
+        keys.down('q')
+        keys.down(new)
+        page.clock.fast_forward(50)
+        require(page.evaluate('__rage().wheel') and page.evaluate('__rage().feet') == start,
+                'Moved inside the tool wheel')
+        keys.up('q')
+        page.clock.fast_forward(50)
+        require(page.evaluate('__rage().feet') == start, f'{old} overrode {new} after Q')
+        keys.up(old)
+        page.clock.fast_forward(50)
+        keys.up(new)
+        end, look = page.evaluate('[__rage().feet, __rage().look]')
+        dx, dz = end[0] - start[0], end[2] - start[2]
+        forward, right = dx * look[0] + dz * look[2], dz * look[0] - dx * look[2]
+        along, across = (forward, right) if new in 'ws' else (right, forward)
+        require((along if new in 'wd' else -along) > .01 and abs(across) < 1e-6,
+                f'Wrong direction for {new} after Q')
+        page.clock.fast_forward(50)
+        require(page.evaluate('__rage().feet') == end, f'{new} stuck after release')
+
+
 def exercise_room(page, packed_parts, screenshot=None):
     state = page.evaluate('window.__rage()')
     require(state['state'] == 'running' and state['mode'] == 'walk' and state['packedParts'] == packed_parts
@@ -136,6 +164,7 @@ def exercise_room(page, packed_parts, screenshot=None):
         page.clock.fast_forward(100)
     landed = page.evaluate('__rage()')
     require(landed['feet'] == state['feet'] and not landed['hits'], 'Jump moved the player or fired a tool')
+    check_wheel_walk(page)
     # Under pointer lock the trip from Play to the mouse origin also turns
     # the camera. Establish that origin before measuring any relative angle.
     page.mouse.move(640, 400)

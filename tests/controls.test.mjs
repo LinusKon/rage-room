@@ -128,6 +128,22 @@ test('release in open space stops that frame; changing keys replaces the heading
   assert.deepEqual(feet, opposed);
 });
 
+test('a newly exposed obstacle corrects the position without losing a held retreat', (t) => {
+  const { feet, input, desk, tick } = scene(t);
+  key('KeyS');
+  tick(3);
+  desk.box.translate(new Vector3(0, 0, 1.35));
+  input.unstick();
+  const clear = feet.z;
+  assert.ok(clear >= input.radius);
+  tick(3);
+  assert.ok(feet.z > clear);
+  key('KeyS', false);
+  const stopped = feet.clone();
+  tick(10);
+  assert.deepEqual(feet, stopped);
+});
+
 test('a deliberate second movement key lets the player step around a desk', (t) => {
   const { feet, tick } = scene(t);
   key('KeyW');
