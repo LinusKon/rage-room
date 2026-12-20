@@ -5,6 +5,7 @@ import { debris } from '../physics/debris.js';
 import { createUndo } from '../physics/undo.js';
 import { finishDraw, linkPrograms, watchGraphics } from './apartment-images.js';
 import { loadingStep } from './apartment-load.js';
+import { graphicsContext } from './graphics.js';
 import { instrumentHit } from '../physics/instruments.js';
 import { timberContact } from '../physics/timber.js';
 import { seamAt } from '../textiles/textiles.js';
@@ -127,8 +128,14 @@ export async function play(data, { qa, audio, pause, startup }) {
   const reduced = window.matchMedia('(prefers-reduced-motion: reduce)');
   const running = () => pause.state === 'running' && !startup.signal.aborted;
   const { atlas, recipe, regions } = data;
-  const gl = canvas.getContext('webgl2');
-  if (!gl || gl.isContextLost()) throw new Error('Graphics unavailable after loading');
+  // Only acquire the room context when Three can immediately own it and
+  // install its loss handlers. Recheck the driver after the menu handoff.
+  startup.stage = 'graphics';
+  const { gl, error } = graphicsContext(canvas);
+  if (error) {
+    startup.stage = error;
+    throw new Error(`Graphics unavailable: ${error}`);
+  }
   const renderer = new T.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
   const frames = frameBudget(gl, () => pause.fail('Graphics stopped responding. Exit to reload the room.'));
   const width = W,
@@ -150,11 +157,14 @@ export async function play(data, { qa, audio, pause, startup }) {
   await startup.checkpoint();
   const swing = createSwing(data.room.studio?.view, scene);
   await startup.checkpoint();
+  startup.stage = 'room';
   const room = await buildRoom({ ...data, scene, marks, startup });
   await startup.checkpoint();
+  startup.stage = 'physics';
   const chips = await debris(scene, room.box, room.rear, room.optics, room.windows);
   const structure = await createStructure(scene, room, chips, audio, camera, startup),
     drapes = room.textiles?.drapes;
+  startup.stage = 'room';
   await startup.checkpoint();
   const hand = new T.Vector3();
   const picker = createPicker(room, camera, regions);
@@ -1015,6 +1025,7 @@ export async function play(data, { qa, audio, pause, startup }) {
     });
   }
   if (equipment) {
+    startup.stage = 'graphics';
     await watchGraphics(renderer, pause, drawApartment, releaseApartment, startup);
     // Apartment lighting installs its shadow hook on the first probe. Prepare
     // paint before Three builds each subsequent pass, including the mirror

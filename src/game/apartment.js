@@ -258,6 +258,7 @@ function shapeBlade(g, part) {
 }
 
 export async function loadApartment(colors, startup) {
+  startup.stage = 'assets';
   const manifest = await roomAsset(url('flat.json'), (response) => response.text(), null, startup);
   // A transfer can finish while suspended. Don't parse the manifest or start
   // preparing pieces until we have the foreground again.
@@ -327,6 +328,7 @@ export async function loadApartment(colors, startup) {
     throw error;
   }
   await startup.checkpoint();
+  startup.stage = 'room';
   loadingStep('Setting up furniture…');
   const model = new T.Group(),
     pieces = new Map(),
