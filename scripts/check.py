@@ -511,6 +511,54 @@ def check_stalled_start(browser, url, options):
         page.close()
 
 
+def observe_startup(page):
+    """Record actual loading progress even if the driver never returns a frame."""
+    def report(msg):
+        if msg.text.startswith('Room: ') or msg.type == 'error':
+            print(msg.text[:400], flush=True)
+
+    page.on('console', report)
+    page.on('pageerror', lambda e: print(f'Browser error: {str(e)[:400]}', flush=True))
+    page.evaluate('''() => {
+        const game = document.querySelector('#game');
+        const alert = document.querySelector('#graphics-error');
+        const glCanvas = game.querySelector('figure canvas');
+        // Report native calls, not poll iterations. A long shader compile and
+        // a stuck draw would otherwise both look like a generic test timeout.
+        const api = WebGL2RenderingContext.prototype;
+        const calls = { linkProgram: api.linkProgram, fenceSync: api.fenceSync };
+        for (const [name, original] of Object.entries(calls)) {
+            let count = 0;
+            api[name] = function(...args) {
+                const value = Reflect.apply(original, this, args);
+                if (this.canvas === glCanvas && (++count === 1 || count % 8 === 0))
+                    console.info(`Room: ${name} ${count}`);
+                return value;
+            };
+        }
+        for (const name of ['webglcontextlost', 'webglcontextrestored'])
+            glCanvas.addEventListener(name, () => console.info('Room: ' + name));
+        let previous;
+        function report() {
+            const stage = game.hasAttribute('data-recovering') ? '#graphics-progress' : '#start .room-step';
+            const text = alert.open ? alert.innerText : game.querySelector(stage)?.textContent || '';
+            const label = `${game.dataset.state} ${text.split(' · ')[0]} (${document.visibilityState})`;
+            if (previous !== label) console.info('Room: ' + label);
+            previous = label;
+            if (game.dataset.state === 'running') {
+                Object.assign(api, calls);
+                progress.disconnect();
+                document.removeEventListener('visibilitychange', report);
+            }
+        }
+        const progress = new MutationObserver(report);
+        for (const el of [game, alert]) progress.observe(el, {
+            attributes: true, attributeFilter: ['data-state', 'data-recovering', 'open'], childList: true, subtree: true
+        });
+        document.addEventListener('visibilitychange', report);
+    }''')
+
+
 def smoke(root, packed_parts, screenshot):
     from playwright.sync_api import sync_playwright
     with PreviewServer(('127.0.0.1', 0), lambda *args: Handler(*args, directory=root)) as server, sync_playwright() as pw:
@@ -591,9 +639,11 @@ def smoke(root, packed_parts, screenshot):
             page.goto(url + options + '#legacy')
             page.keyboard.press('ArrowRight')
             check_title(page)
+            observe_startup(page)
             page.locator('#quick-play').click()
             # Keep shader and GPU waits on a running clock until the first render.
-            ready = page.locator('#game:is([data-state="running"], [data-state="failed"], [data-state="paused"])')
+            ready = page.locator('#game:is([data-state="running"], [data-state="failed"], [data-state="paused"]), '
+                                 '#graphics-error[open]')
             ready.wait_for(timeout=60_000 if sys.platform == 'darwin' else 300_000)
             require(not errors and page.locator('#game').get_attribute('data-state') == 'running',
                     f'Failed to start: {errors[:5]}')
