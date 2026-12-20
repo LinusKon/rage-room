@@ -472,7 +472,10 @@ export async function loadApartment(colors, startup) {
       kind === 'wood' &&
       (role === 'board' || role === 'shelf') &&
       ['dresser', 'shoe-rack', 'cupboard'].includes(p.study);
+    // An identical paint colour can cover steel and plastic. Sharing their
+    // shader forces Direct3D to compile every fracture path in one program.
     const finish = [
+      kind,
       ply,
       p.texture,
       p.relief,

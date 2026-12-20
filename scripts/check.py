@@ -528,16 +528,35 @@ def observe_startup(page):
         // Report native calls, not poll iterations. A long shader compile and
         // a stuck draw would otherwise both look like a generic test timeout.
         const api = WebGL2RenderingContext.prototype;
-        const calls = { linkProgram: api.linkProgram, fenceSync: api.fenceSync };
-        for (const [name, original] of Object.entries(calls)) {
-            let count = 0;
-            api[name] = function(...args) {
-                const value = Reflect.apply(original, this, args);
-                if (this.canvas === glCanvas && (++count === 1 || name === 'fenceSync' || count % 8 === 0))
-                    console.info(`Room: ${name} ${count}`);
-                return value;
-            };
-        }
+        const calls = { linkProgram: api.linkProgram, fenceSync: api.fenceSync, useProgram: api.useProgram };
+        const linked = new WeakMap(), firstUse = new Set();
+        let links = 0, fences = 0, batch = [];
+        api.linkProgram = function(program) {
+            const value = calls.linkProgram.call(this, program);
+            if (this.canvas === glCanvas) {
+                linked.set(program, ++links);
+                if (links === 1 || links % 8 === 0) console.info(`Room: linkProgram ${links}`);
+            }
+            return value;
+        };
+        api.useProgram = function(program) {
+            const id = linked.get(program);
+            if (id && !firstUse.has(id)) {
+                firstUse.add(id);
+                batch.push(id);
+            }
+            return calls.useProgram.call(this, program);
+        };
+        api.fenceSync = function(...args) {
+            const value = Reflect.apply(calls.fenceSync, this, args);
+            if (this.canvas === glCanvas) {
+                ++fences;
+                if (batch.length || fences === 1 || fences % 8 === 0)
+                    console.info(`Room: fenceSync ${fences}, first use: ${batch.join(',') || 'none'}`);
+                batch.length = 0;
+            }
+            return value;
+        };
         for (const name of ['webglcontextlost', 'webglcontextrestored'])
             glCanvas.addEventListener(name, e => console.info(`Room: ${name} ${e.statusMessage || ''}`));
         let previous;
@@ -563,7 +582,8 @@ def observe_startup(page):
 
 def smoke(root, packed_parts, screenshot):
     from playwright.sync_api import sync_playwright
-    with PreviewServer(('127.0.0.1', 0), lambda *args: Handler(*args, directory=root)) as server, sync_playwright() as pw:
+    with (PreviewServer(('127.0.0.1', 0), lambda *args: Handler(*args, directory=root)) as server,
+          sync_playwright() as pw, tempfile.TemporaryDirectory() as diagnostics):
         threading.Thread(target=server.serve_forever, daemon=True).start()
         url = f'http://127.0.0.1:{server.server_port}/{SLUG}/'
         check_graphics_fallback(pw, url)
@@ -575,7 +595,10 @@ def smoke(root, packed_parts, screenshot):
         elif sys.platform == 'win32':
             # Only the loopback URL can run the game on WARP. Verify the actual
             # driver below so a silent SwiftShader fallback cannot pass this job.
-            browser = pw.chromium.launch(channel='chrome', args=[limit, *WARP])
+            log = Path(diagnostics) / 'chrome.log'
+            browser = pw.chromium.launch(channel='chrome', args=[
+                limit, *WARP, '--enable-logging', f'--log-file={log}',
+            ])
         elif software_gl:
             # Xvfb + Mesa uses llvmpipe rather than the headless shell's
             # SwiftShader. Keep the full game resolution, materials and shadows.
@@ -692,6 +715,14 @@ def smoke(root, packed_parts, screenshot):
         finally:
             if browser.is_connected():
                 browser.close()
+            if sys.platform == 'win32' and log.is_file():
+                # The browser console reports E_FAIL, not the underlying
+                # D3D compiler diagnostic. Never publish the Chrome log.
+                with log.open(encoding='utf-8', errors='replace') as stream:
+                    for line in stream:
+                        error = re.search(r'error X[0-9]{4}: .*', line)
+                        if error:
+                            print('D3D compiler:', error.group()[:300], flush=True)
             server.shutdown()
 
 

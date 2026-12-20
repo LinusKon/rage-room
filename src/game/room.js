@@ -1155,20 +1155,12 @@ export async function buildRoom({
     const kind = keycaps && spec.kind === 'unknown' ? 'plastic' : (cores[index] ?? spec.kind);
     const materialId = Math.max(0, recipe.colors.indexOf(kind));
     if (studio) {
-      let material = materials.get(o.material);
-      if (!material) {
-        material = studio.material(o.material, shared, localShader);
-        // Discard unreachable fracture paths only on already distinct
-        // finishes. Splitting the generic shader by stock adds 11 programs.
-        if (
-          spec.apartment &&
-          Object.keys(o.material.defines).some((key) => key !== 'STANDARD' && key !== 'APARTMENT')
-        )
-          material.defines.STOCK_KIND = `${materialId}.0`;
+      if (!materials.has(o.material)) {
+        const material = studio.material(o.material, shared, localShader);
+        // Apartment finishes are keyed by substrate. Keep the grain axis,
+        // damage, paint pages and tool angles specific to each piece.
+        if (spec.apartment) material.defines.STOCK_KIND = `${materialId}.0`;
         materials.set(o.material, material);
-      } else if (material.defines.STOCK_KIND && Number(material.defines.STOCK_KIND) !== materialId) {
-        // A finish shared across substrates still needs each part's index.
-        delete material.defines.STOCK_KIND;
       }
     } else if (!materials.has(id)) {
       if (!o.geometry.attributes.normal && !bed && !assembly) scanNormals(o.geometry);
