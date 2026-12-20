@@ -514,7 +514,9 @@ def check_stalled_start(browser, url, options):
 def observe_startup(page):
     """Record actual loading progress even if the driver never returns a frame."""
     def report(msg):
-        if msg.text.startswith('Room: ') or msg.type == 'error':
+        if msg.text.startswith('Room: ') or msg.type == 'error' or (
+            msg.type == 'warning' and ('WebGL' in msg.text or 'GPU' in msg.text)
+        ):
             print(msg.text[:400], flush=True)
 
     page.on('console', report)
@@ -531,13 +533,13 @@ def observe_startup(page):
             let count = 0;
             api[name] = function(...args) {
                 const value = Reflect.apply(original, this, args);
-                if (this.canvas === glCanvas && (++count === 1 || count % 8 === 0))
+                if (this.canvas === glCanvas && (++count === 1 || name === 'fenceSync' || count % 8 === 0))
                     console.info(`Room: ${name} ${count}`);
                 return value;
             };
         }
         for (const name of ['webglcontextlost', 'webglcontextrestored'])
-            glCanvas.addEventListener(name, () => console.info('Room: ' + name));
+            glCanvas.addEventListener(name, e => console.info(`Room: ${name} ${e.statusMessage || ''}`));
         let previous;
         function report() {
             const stage = game.hasAttribute('data-recovering') ? '#graphics-progress' : '#start .room-step';

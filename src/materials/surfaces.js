@@ -781,10 +781,11 @@ ${gridLoop}
     vec3 n=plane.xyz;
     vec3 t=normalize(cross(n,abs(n.y)>.91?vec3(1,0,0):vec3(0,1,0)));
     vec2 q=vec2(dot(delta,t),dot(delta,cross(n,t)))/mark.w;
-    float k=plane.w,stage=links.z,axis=links.w;
+    float stage=links.z,axis=links.w;
     #ifdef APARTMENT
+    // Paint and tool records store a page or an angle, never a substrate.
     if(axis==4.||axis==7.||axis==8.){
-      if(k<0.)continue;
+      if(plane.w<0.)continue;
       bool wall=axis==4.;
       float depth=abs(dot(delta,n));
       if(wall?depth>.0018:depth>.024)continue;
@@ -793,7 +794,7 @@ ${gridLoop}
       if(!wall&&((axis==8.)!=(paintShell<.5)||dot(gl_FrontFacing?faceDir:-faceDir,n)<.18))continue;
       vec2 uv=wall?(abs(n.x)>.5?delta.zy:delta.xy)/mark.w+.5:q+.5;
       if(any(lessThan(uv,vec2(0)))||any(greaterThanEqual(uv,vec2(1))))continue;
-      vec4 paint=readPaint(int(k),uv,wall);
+      vec4 paint=readPaint(int(plane.w),uv,wall);
       float alpha=paint.a;
       if(!wall)alpha*=1.-smoothstep(.012,.024,depth);
       if(alpha>0.){
@@ -810,7 +811,7 @@ ${gridLoop}
       float depth=abs(dot(delta,n));
       if(axis>=5.&&paintShell>.5&&depth<.003){
         float fibre=pulp(q*47.)-.5;
-        float span=axis==5.||axis==12.?length(q):abs(dot(q,vec2(-sin(k),cos(k))));
+        float span=axis==5.||axis==12.?length(q):abs(dot(q,vec2(-sin(plane.w),cos(plane.w))));
         float width=axis==5.?.0028:axis==12.?.009:.00125;
         float line=1.-smoothstep(.25*width,width+pixel,span*mark.w+.0008*fibre);
         line*=1.-smoothstep(.0007,.003,depth);
@@ -822,7 +823,7 @@ ${gridLoop}
     if(axis==5.||axis==6.||axis>=10.){
       float depth=abs(dot(delta,n));
       if(depth>.006)continue;
-      vec2 dir=vec2(cos(k),sin(k));
+      vec2 dir=vec2(cos(plane.w),sin(plane.w));
       vec2 cut=vec2(dot(q,dir),dot(q,vec2(-dir.y,dir.x)));
       float grain=pulp(q*43.);
       float aa=clamp(pixel/mark.w,.003,.32);
@@ -844,6 +845,11 @@ ${gridLoop}
       c=mix(c,vec3(.019,.010,.006),hole*.97);
       paintCover*=1.-hole;relief+=lip*.3-hole*1.8;wear=max(wear,lip);continue;
     }
+    #endif
+    #ifdef STOCK_KIND
+      const float k=STOCK_KIND;
+    #else
+      float k=plane.w;
     #endif
     #ifdef SOFT_WEAVE
       if(k==MAT_FABRIC){

@@ -1152,9 +1152,24 @@ export async function buildRoom({
     if (!spec.buffer) geometry.setAttribute('outside', new T.BufferAttribute(new Uint8Array(n).fill(1), 1));
     const IdArray = slots > 256 ? Uint16Array : Uint8Array;
     geometry.setAttribute('partId', new T.BufferAttribute(new IdArray(n).fill(index), 1));
+    const kind = keycaps && spec.kind === 'unknown' ? 'plastic' : (cores[index] ?? spec.kind);
+    const materialId = Math.max(0, recipe.colors.indexOf(kind));
     if (studio) {
-      if (!materials.has(o.material))
-        materials.set(o.material, studio.material(o.material, shared, localShader));
+      let material = materials.get(o.material);
+      if (!material) {
+        material = studio.material(o.material, shared, localShader);
+        // Discard unreachable fracture paths only on already distinct
+        // finishes. Splitting the generic shader by stock adds 11 programs.
+        if (
+          spec.apartment &&
+          Object.keys(o.material.defines).some((key) => key !== 'STANDARD' && key !== 'APARTMENT')
+        )
+          material.defines.STOCK_KIND = `${materialId}.0`;
+        materials.set(o.material, material);
+      } else if (material.defines.STOCK_KIND && Number(material.defines.STOCK_KIND) !== materialId) {
+        // A finish shared across substrates still needs each part's index.
+        delete material.defines.STOCK_KIND;
+      }
     } else if (!materials.has(id)) {
       if (!o.geometry.attributes.normal && !bed && !assembly) scanNormals(o.geometry);
       const material = scannedMaterial(
@@ -1230,8 +1245,6 @@ export async function buildRoom({
     // Alpha is not used for joint state. Store each piece's own substrate and grain axis here,
     // not the first material of an entire chair, sofa or computer.
     const axis = size.y >= Math.max(size.x, size.z) ? 1 : size.z > size.x ? 2 : 0;
-    const kind = keycaps && spec.kind === 'unknown' ? 'plastic' : (cores[index] ?? spec.kind);
-    const materialId = Math.max(0, recipe.colors.indexOf(kind));
     if (keycaps || assembly) {
       // Historical PC plates can still say metal on a plastic fascia. Correct
       // the shared atlas so picking, masked stamps and both shaders agree.

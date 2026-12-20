@@ -69,9 +69,8 @@ async function compileMeshes(renderer, scene, camera, meshes, target, link) {
   }
 }
 
-// Linking GLSL doesn't create the native pipeline for the multisampled
-// room. The cube probe uses a different attachment format. Draw one small
-// representative per program into a matching pixel before handing over.
+// A successful GLSL link doesn't guarantee a cheap first draw. Separate
+// shadow creation and native pipeline creation from the first probe face.
 async function primeSurfaces(renderer, scene, camera, variants, frame, finish) {
   const sample = lighting(scene),
     lights = sample.children.length,
@@ -90,6 +89,16 @@ async function primeSurfaces(renderer, scene, camera, variants, frame, finish) {
   const empty = [];
   let remaining = programs.size;
   try {
+    // In Three r170 an ArrayCamera draws the scene's shadows once, then
+    // one colour pass per eye. No eyes: all real casters, no colour work.
+    try {
+      renderer.setRenderTarget(pixel);
+      renderer.render(scene, new T.ArrayCamera());
+    } finally {
+      renderer.setRenderTarget(null);
+    }
+    await finish();
+    loadingStep('Preparing surfaces…');
     for (const source of programs.values()) {
       // Borrow the real instance buffers, even for an empty chip pool.
       if (source.isInstancedMesh) {
@@ -103,7 +112,7 @@ async function primeSurfaces(renderer, scene, camera, variants, frame, finish) {
         mesh.frustumCulled = false;
         sample.children.push(mesh);
       }
-      if (--remaining && sample.children.length - lights < 4) continue;
+      if (--remaining && sample.children.length - lights < 2) continue;
       try {
         renderer.setRenderTarget(pixel);
         renderer.render(sample, camera);
@@ -992,10 +1001,12 @@ export async function play(data, { qa, audio, pause, startup }) {
         room.tick(clock);
         await checkpoint();
       }
-      loadingStep('Lighting the room…');
+      loadingStep('Casting shadows…');
       updateSurfaces();
       prepareView();
       await checkpoint();
+      await primeSurfaces(renderer, scene, camera, variants, contact.frame, finish);
+      loadingStep('Lighting the room…');
       await capture(sight, finish);
       await finish();
       // The room can finish offscreen before the contact and hand passes.
@@ -1007,9 +1018,6 @@ export async function play(data, { qa, audio, pause, startup }) {
       contact.finish(input.gait.travel);
       if (arm) swing.draw(renderer);
       await finish();
-      loadingStep('Finishing surfaces…');
-      film.material.uniforms.roomProbe.value = scene.environment;
-      await primeSurfaces(renderer, scene, camera, variants, contact.frame, finish);
     } finally {
       film.material.uniforms.film.value.dispose();
       film.geometry.dispose();
@@ -1034,7 +1042,8 @@ export async function play(data, { qa, audio, pause, startup }) {
     scene.onBeforeRender = (device, world, eye, target) => {
       // The live mirror shares the player's working set. The recovery cube
       // is rendered face by face before either view needs to be resident.
-      if (marks.sideDamage.value) marks.prepare(room.parts, camera, eye, target?.isWebGLCubeRenderTarget);
+      if (marks.sideDamage.value && !eye.isArrayCamera)
+        marks.prepare(room.parts, camera, eye, target?.isWebGLCubeRenderTarget);
       shade.call(scene, device, world, eye, target);
     };
   } else {

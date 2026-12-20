@@ -74,6 +74,9 @@ export function studioMaterial(source, shared, helpers) {
           vec2 slope=vec2(dFdx(grain),dFdy(grain));
         #endif
         if(exterior<.5){
+          #ifdef STOCK_KIND
+            surface=STOCK_KIND;
+          #endif
           float axis=grainAxis(code);
           #if defined(OPEN_CRUMB)
             // Neighbouring pieces share a tear plane, unlike their crust UVs.
