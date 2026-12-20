@@ -6,7 +6,9 @@
 
 Pick up the spray can to switch from drill to West Coast hip-hop. Spray a line across the desk and the mug. Hit the mug with the axe and watch the paint go with the pieces. Undo the hit, switch to the chainsaw and cut through the desk instead.
 
-Rage Room is a first-person physics sandbox in a furnished apartment. It runs in your browser with Three.js and Rapier. No account, installation or API key required. Use a recent browser with WebGL 2 and WebAssembly. The menu plays a 3.6 MB tour of the painted apartment. With reduced motion enabled, it loads a still image instead. If the browser blocks the intro, click the speaker to enable sound. Starting the game loads about 125 MB of game data. Radio tracks load on demand.
+Rage Room is a first-person physics sandbox in a furnished apartment. It runs in your browser with Three.js and Rapier. No account, installation or API key required. Use a recent browser with **hardware-accelerated WebGL 2 and WebAssembly**. If graphics acceleration is unavailable, Play explains how to enable it before downloading the room.
+
+The menu plays a 3.6 MB tour of the painted apartment. With reduced motion or software graphics, it uses a still image instead. If the browser blocks the intro, click the speaker to enable sound. Starting the game loads about 125 MB of game data. Radio tracks load on demand.
 
 ## Controls
 
@@ -23,6 +25,8 @@ Rage Room is a first-person physics sandbox in a furnished apartment. It runs in
 | Pull fabric | With any other tool, hold E, move, then release. |
 | Next track | Press R to skip to the next song on the current station. |
 | Pause, undo or restart | Press Esc to open the menu. You can undo up to 16 actions. |
+
+You can pause or exit while the room loads. Switching tabs pauses the game, including setup. Choose Resume to continue. Once the room opens, click inside it to capture the mouse. Esc releases it and never resumes the game.
 
 Both wheels keep the mouse captured. Release the key without moving to keep your selection. Press Esc to cancel and pause.
 
@@ -49,6 +53,8 @@ npm run dev
 Open the local URL printed by Vite. If you already downloaded the pack, use `npm run assets -- /path/to/apartment-v6.zip` instead of `npm run assets`. When upgrading from an older pack, move the entire `content/` folder aside first. Mixing packs can include obsolete assets in a build.
 
 `npm test` runs the physics, materials and controls tests. Both `npm run dev` and `npm run build` prepare the geometry in `packed/` from the installed pack. The browser downloads the whole room up front but unpacks hidden bricks and fragments only when needed. `npm run build` creates a static site in `dist/`. Serve it with `npm run preview` rather than opening the HTML as a file.
+
+For local rendering tests without a GPU, `?software=1` explicitly permits software WebGL on loopback only. It can use substantial CPU. The public game ignores this option.
 
 ## How it works
 

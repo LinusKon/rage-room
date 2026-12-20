@@ -28,6 +28,20 @@ test('a grazing ray through a hole keeps the inclusive reach and stable order of
   assert.equal(nearest([first, second]).object, second);
 });
 
+test('a moving shard can uncover and cover a target without an intervening render', () => {
+  const shard = surface(new T.PlaneGeometry().translate(0, 0, -1));
+  const wall = surface(new T.PlaneGeometry().translate(0, 0, -2));
+  const pick = nearestSurface(new T.Raycaster(new T.Vector3(), new T.Vector3(0, 0, -1)));
+  shard.matrixAutoUpdate = false;
+  assert.equal(pick([wall, shard]).object, shard);
+  shard.matrix.makeTranslation(1, 0, 0);
+  shard.matrixWorldNeedsUpdate = true;
+  assert.equal(pick([wall, shard]).object, wall);
+  shard.matrix.makeTranslation(0, 0, -0.25);
+  shard.matrixWorldNeedsUpdate = true;
+  assert.equal(pick([wall, shard]).distance, 1.25);
+});
+
 test('oblique picks follow parent motion, changing geometry and undo without stale bounds', () => {
   const mesh = surface(new T.PlaneGeometry().translate(3, 0, -2)),
     parent = new T.Group();

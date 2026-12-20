@@ -545,6 +545,10 @@ export function createSwing(view, stage) {
     impact,
     pose,
     draw,
+    prepare(compile) {
+      rig.scene.environment = stage.environment;
+      return compile(rig.scene, rig.camera);
+    },
     withVibration,
     contact: HIT,
     recovery: END,

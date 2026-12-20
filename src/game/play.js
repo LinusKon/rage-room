@@ -18,6 +18,7 @@ import { createCan } from '../materials/spray-kit.js';
 import { advanceContact } from '../physics/tool-contact.js';
 import { buildRoom } from './room.js';
 import { contactLighting } from '../render/contact.js';
+import { frameBudget } from '../render/frame-budget.js';
 import { apartmentSight } from '../render/sight.js';
 import { wetFilm } from '../materials/wet.js';
 import { crackMaterial } from '../physics/panes.js';
@@ -29,65 +30,107 @@ const W = 1600,
   H = 1000;
 const el = (s) => document.querySelector(s);
 const seed = (x, y, n) => ((x + W * y) * 31337 + 1099 * n) >>> 0;
-// Linking GLSL doesn't create the native pipeline for the multisampled
-// room. The cube probe uses a different attachment format. Draw one small
-// representative per program into a matching pixel before handing over.
-function primeSurfaces(renderer, scene, camera, variants, frame) {
-  const sample = new T.Scene(),
-    programs = new Map();
+
+// Three traverses the target scene for lights on *every* compile. Borrow
+// just those lights instead of walking the entire apartment per batch.
+function lighting(scene) {
+  const sample = new T.Scene();
   sample.environment = scene.environment;
   sample.matrixWorldAutoUpdate = false;
   scene.traverseVisible((o) => {
     if (o.isLight) sample.children.push(o);
   });
+  return sample;
+}
+
+async function compileMeshes(renderer, scene, camera, meshes, target, link) {
+  const sample = lighting(scene),
+    batch = new T.Group();
+  // A transparent two-sided material can start two links. Without the
+  // parallel extension Three reports ready immediately, even for slow links.
+  const size = renderer.extensions.has('KHR_parallel_shader_compile') ? 4 : 1;
+  for (let i = 0; i < meshes.length;) {
+    const first = renderer.info.programs.length;
+    batch.children.length = 0;
+    while (batch.children.length < size && i < meshes.length) {
+      const mesh = meshes[i++];
+      // compile() also visits invisible descendants. They have their own
+      // slots; do not compile a whole attached assembly with its parent.
+      batch.children.push(mesh.children.length ? Object.create(mesh, { children: { value: [] } }) : mesh);
+    }
+    renderer.setRenderTarget(target);
+    try {
+      renderer.compile(batch, camera, sample);
+    } finally {
+      renderer.setRenderTarget(null);
+    }
+    await link(first);
+  }
+}
+
+// Linking GLSL doesn't create the native pipeline for the multisampled
+// room. The cube probe uses a different attachment format. Draw one small
+// representative per program into a matching pixel before handing over.
+async function primeSurfaces(renderer, scene, camera, variants, frame, finish) {
+  const sample = lighting(scene),
+    lights = sample.children.length,
+    programs = new Map();
   for (const mesh of variants.children) {
     const program = renderer.properties.get(mesh.material).currentProgram;
     const prev = programs.get(program);
     if (!prev || mesh.geometry.attributes.position.count < prev.geometry.attributes.position.count)
       programs.set(program, mesh);
   }
-  const empty = [];
-  for (const source of programs.values()) {
-    // The chip shaders read instanceMatrix and instanceColor. Borrow their
-    // existing buffers, including the first slot of each empty pool.
-    if (source.isInstancedMesh) {
-      if (!source.count) {
-        empty.push(source);
-        source.count = 1;
-      }
-      sample.children.push(source);
-    } else {
-      const mesh = new T.Mesh(source.geometry, source.material);
-      mesh.frustumCulled = false;
-      sample.add(mesh);
-    }
-  }
   const pixel = new T.WebGLRenderTarget(1, 1, {
     colorSpace: frame.texture.colorSpace,
     samples: frame.samples,
     depthTexture: new T.DepthTexture(1, 1, frame.depthTexture.type),
   });
+  const empty = [];
+  let remaining = programs.size;
   try {
-    renderer.setRenderTarget(pixel);
-    try {
-      renderer.render(sample, camera);
-    } finally {
-      for (const mesh of empty) mesh.count = 0;
+    for (const source of programs.values()) {
+      // Borrow the real instance buffers, even for an empty chip pool.
+      if (source.isInstancedMesh) {
+        if (!source.count) {
+          empty.push(source);
+          source.count = 1;
+        }
+        sample.children.push(source);
+      } else {
+        const mesh = new T.Mesh(source.geometry, source.material);
+        mesh.frustumCulled = false;
+        sample.children.push(mesh);
+      }
+      if (--remaining && sample.children.length - lights < 4) continue;
+      try {
+        renderer.setRenderTarget(pixel);
+        renderer.render(sample, camera);
+      } finally {
+        for (const mesh of empty) mesh.count = 0;
+        empty.length = 0;
+        sample.children.length = lights;
+        renderer.setRenderTarget(null);
+      }
+      await finish();
     }
   } finally {
-    renderer.setRenderTarget(null);
     pixel.dispose();
   }
 }
 
-export async function play(data, { qa, audio, pause }) {
+export async function play(data, { qa, audio, pause, startup }) {
+  await startup.checkpoint();
   const canvas = el('figure canvas'),
     stage = el('figure');
   const mode = 'walk';
   const reduced = window.matchMedia('(prefers-reduced-motion: reduce)');
-  const running = () => pause.state === 'running';
+  const running = () => pause.state === 'running' && !startup.signal.aborted;
   const { atlas, recipe, regions } = data;
+  const gl = canvas.getContext('webgl2');
+  if (!gl || gl.isContextLost()) throw new Error('Graphics unavailable after loading');
   const renderer = new T.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
+  const frames = frameBudget(gl, () => pause.fail('Graphics stopped responding. Exit to reload the room.'));
   const width = W,
     height = H;
   renderer.setSize(width, height, false);
@@ -102,16 +145,22 @@ export async function play(data, { qa, audio, pause }) {
     data.room.studio?.continuous ? 4000 : 30,
   );
   const contact = contactLighting(renderer, camera, width, height, data.room.studio?.continuous);
-  const marks = createMarks(W, H, atlas, recipe.parts, renderer),
-    swing = createSwing(data.room.studio?.view, scene);
-  const room = buildRoom({ ...data, scene, marks }),
-    chips = await debris(scene, room.box, room.rear, room.optics, room.windows);
-  const structure = createStructure(scene, room, chips, audio, camera),
+  await startup.checkpoint();
+  const marks = createMarks(W, H, atlas, recipe.parts, renderer);
+  await startup.checkpoint();
+  const swing = createSwing(data.room.studio?.view, scene);
+  await startup.checkpoint();
+  const room = await buildRoom({ ...data, scene, marks, startup });
+  await startup.checkpoint();
+  const chips = await debris(scene, room.box, room.rear, room.optics, room.windows);
+  const structure = await createStructure(scene, room, chips, audio, camera, startup),
     drapes = room.textiles?.drapes;
+  await startup.checkpoint();
   const hand = new T.Vector3();
   const picker = createPicker(room, camera, regions);
   const equipment = !!data.room.studio?.continuous && !!data.room.studio.view;
   if (equipment) packRigidSurfaces(room.parts);
+  await startup.checkpoint();
   const walls = equipment ? room.parts.filter((p) => p?.role === 'wall') : [];
   const sight = equipment ? apartmentSight(room.parts, data.room.studio.model, room.scenery) : null;
   let tool = 'axe',
@@ -141,8 +190,11 @@ export async function play(data, { qa, audio, pause }) {
   };
   // Build Rapier's spatial index while every apartment collider is still
   // fixed. Otherwise the first strike pays for all 3,000+ inserts at once.
+  await startup.checkpoint();
   if (equipment) chips.world.step();
+  await startup.checkpoint();
   const empty = snapshot();
+  await startup.checkpoint();
   function snapshot() {
     return { physics: structure.snapshot(), cloth: drapes?.snapshot(), count: hits.length, strokes };
   }
@@ -221,17 +273,12 @@ export async function play(data, { qa, audio, pause }) {
     mostRecent = clock;
     update();
   }
-  // Draw the frozen room once, so Undo in the pause menu shows its result behind the glass.
-  function still() {
-    structure.draw(clock);
-    room.tick(clock);
-    render(Infinity);
-  }
   el('#undo').onclick = () => {
     const state = history.pop();
     if (!state) return;
     restore(state);
-    if (!running()) still();
+    // Coalesce paused Undo previews too, without restarting simulation.
+    if (!running() && !raf) raf = requestAnimationFrame(frame);
   };
   // Restart is always possible: it also brings a player who only walked back to the start.
   el('#clear').disabled = false;
@@ -663,32 +710,48 @@ export async function play(data, { qa, audio, pause }) {
   const showArm = () => !drapes?.held;
   const poseArm = (age) =>
     swing.pose(age, 0.49 + 0.51 * room.power.value, input.gait, camera, poseTime, reduced.matches);
-  function renderRoom(mist) {
+  let relight = false,
+    roomPending = false,
+    posePending = false;
+  function updateSurfaces() {
+    if (room.windows.length) audio.courtyard(room.windows, camera.position);
+    // Keep the picking surface current even on a skipped draw. A restored
+    // rug needs new bounds, but moving threads alone need no light-field rebuild.
+    relight ||= renderer.shadowMap.needsUpdate;
+    if (room.textiles?.tick(clock)) renderer.shadowMap.needsUpdate = true;
+  }
+  function prepareView() {
+    if (relight) data.room.studio?.updateLight?.(room.selected);
+    relight = false;
+    sight?.prepare(camera);
+  }
+  function renderScene(mist) {
     const lit = room.shell.visible;
     if (lit) {
-      // A restored rug has new geometry. Resolve its bounds before lighting,
-      // without rebuilding the coarse light field for every moving thread.
-      const relight = renderer.shadowMap.needsUpdate;
-      if (room.textiles?.tick(clock)) renderer.shadowMap.needsUpdate = true;
-      if (relight) data.room.studio?.updateLight?.(room.selected);
-      sight?.prepare(camera);
+      prepareView();
       data.room.studio?.reflect?.(renderer, scene, camera, room.parts, sight);
       renderer.setRenderTarget(contact.frame);
     }
     // Keep the vapour in the depth-tested room pass, out of the mirror,
     // shadow and hand passes. Only the hand and can clear scene depth.
     if (mist) scene.add(mist);
-    if (lit) sight?.cull(renderer.shadowMap.needsUpdate);
-    renderer.render(scene, camera);
-    sight?.restore();
-    if (mist) scene.remove(mist);
-    if (lit) contact.finish(input.gait.travel);
+    try {
+      if (lit) sight?.cull(renderer.shadowMap.needsUpdate);
+      renderer.render(scene, camera);
+    } finally {
+      sight?.restore();
+      if (mist) scene.remove(mist);
+    }
   }
-  function render(age) {
-    if (room.windows.length) audio.courtyard(room.windows, camera.position);
+  function renderRoom(mist) {
+    renderScene(mist);
+    if (room.shell.visible) contact.finish(input.gait.travel);
+  }
+  function render(age, redrawRoom = true) {
     const arm = showArm(),
       mist = arm && poseArm(age);
-    if (arm && held && tool === 'saw') swing.withVibration(camera, renderRoom);
+    if (!redrawRoom) contact.resolve();
+    else if (arm && held && tool === 'saw') swing.withVibration(camera, renderRoom);
     else renderRoom(mist);
     if (arm) swing.draw(renderer);
   }
@@ -697,14 +760,29 @@ export async function play(data, { qa, audio, pause }) {
   }
   function frame(at) {
     raf = 0;
-    if (!running()) return;
+    if (!running()) {
+      // The only frame requested while paused is an Undo preview.
+      if (pause.state !== 'paused' || pause.recovering || startup.signal.aborted) return;
+      if (!frames.available()) {
+        raf = requestAnimationFrame(frame);
+        return;
+      }
+      structure.draw(clock);
+      room.tick(clock);
+      updateSurfaces();
+      render(Infinity);
+      frames.submitted();
+      return;
+    }
     const ms = last ? at - last : 0;
     last = at;
     const dt = Math.min(0.1, ms * 0.001);
     if (wheel?.open) {
-      if (dirty) {
+      if (dirty && frames.available()) {
+        updateSurfaces();
         render(Infinity);
-        dirty = false;
+        frames.submitted();
+        dirty = roomPending = posePending = false;
       }
       wake();
       return;
@@ -713,12 +791,13 @@ export async function play(data, { qa, audio, pause }) {
     poseTime += dt;
     if (tool === 'spray') can.step(poseTime, dt, !!held);
     let age = current ? Math.max(0, (at - current.at) * 0.001) : Infinity;
-    if (current || held) dirty = true;
+    const usingTool = current || held;
     const simulating = clock - mostRecent < 6 || structure.awake;
     const fabric = drapes?.awake;
-    if (dirty || simulating || fabric || poseTime < sprayUntil) {
+    if (dirty || usingTool || simulating || fabric || poseTime < sprayUntil) {
       const before = structure.count;
       carry += dt;
+      const stepping = carry >= 1 / 60;
       // Looking around a settled apartment doesn't move thousands of fixed
       // colliders. A hit, a door, a grab or a foot nudging debris wakes it.
       const advance = !equipment || simulating || chips.awake || !lastPose;
@@ -760,23 +839,28 @@ export async function play(data, { qa, audio, pause }) {
       }
       if (advance || contactNow || held) structure.draw(clock);
       room.tick(clock);
-      render(age);
-      lastPose = at;
-      if (dirty || structure.awake) reticlePending = true;
+      updateSurfaces();
+      // The hand can move between two fixed ticks. Reuse the room for those
+      // frames and for an uninterrupted backswing in a settled apartment.
+      roomPending ||=
+        !equipment || dirty || !!held || !!contactNow || renderer.shadowMap.needsUpdate ||
+        (stepping && (advance || fabric)) || poseTime < sprayUntil;
+      posePending = true;
+      if (dirty || usingTool || structure.awake) reticlePending = true;
       dirty = false;
-    } else if (
-      data.room.studio?.view &&
-      room.shell.visible &&
-      (can.shaking || at - lastPose >= 1000 / 30 - 0.5)
-    ) {
-      // Only the glove is breathing. Redisplay the cached colour and contact
-      // buffers; do not rerun physics, the room, the mirror or the shadow pass.
-      contact.resolve();
-      if (showArm()) {
-        poseArm(Infinity);
-        swing.draw(renderer);
+    }
+    // Only presentation is paced. Never skip a contact, a solver step, the
+    // final settled pose, or a reticle update because the GPU is behind.
+    if (posePending || (equipment && room.shell.visible && (can.shaking || at - lastPose >= 1000 / 30 - 0.5))) {
+      if (frames.available()) {
+        render(age, roomPending);
+        frames.submitted();
+        lastPose = at;
+        roomPending = posePending = false;
+      } else if (continuous() && showArm()) {
+        // Motor load, trigger travel and plume timing integrate pose deltas.
+        poseArm(age);
       }
-      lastPose = at;
     }
     // Sample the reticle, not tool contacts. Process the last movement even
     // when the room has settled and only the glove is being redisplayed.
@@ -811,18 +895,26 @@ export async function play(data, { qa, audio, pause }) {
   });
   async function drawApartment(signal, restoring, progress) {
     const studio = data.room.studio;
-    studio.prepare(renderer, scene);
-    renderer.shadowMap.needsUpdate = true;
-    if (restoring) {
-      await studio.images.upload(renderer, signal, progress);
-      signal.throwIfAborted();
-      marks.restore();
-      still();
+    const checkpoint = () => startup.checkpoint(signal);
+    async function finish() {
+      await finishDraw(renderer, signal, startup);
       progress();
-      return finishDraw(renderer, signal);
+      await checkpoint();
     }
-    // Start the links in parallel before the probe's six views. Include the
-    // hidden bricks, boards and fragments that a first blow can uncover.
+    async function link(first) {
+      await checkpoint();
+      if (first === renderer.info.programs.length) return;
+      // Without a completion query, give the driver the submitted commands
+      // before Three's synchronous first-use uniform inspection.
+      if (!renderer.extensions.has('KHR_parallel_shader_compile')) await finish();
+      await linkPrograms(renderer, signal, progress, startup, first);
+      await checkpoint();
+    }
+    await checkpoint();
+    const capture = studio.prepare(renderer, scene);
+    renderer.shadowMap.needsUpdate = true;
+    // Include the hidden bricks, boards and fragments that a first blow can
+    // uncover. After context loss the new driver cache needs these links too.
     const variants = new T.Group(),
       seen = new Set();
     scene.traverse((mesh) => {
@@ -847,28 +939,67 @@ export async function play(data, { qa, audio, pause }) {
     variants.add(film, new T.Mesh(crack, crackMaterial()));
     room.devices.prime(variants, crack);
     room.textiles.prime(variants, crack);
+    async function preparePrograms() {
+      await checkpoint();
+      await compileMeshes(renderer, scene, camera, variants.children, contact.frame, link);
+      // Move the first frustum test's vertex scans out of the six-way probe.
+      // Never open a hidden brick or a dormant fracture for this.
+      const bounds = new Set(),
+        extra = [];
+      scene.traverseVisible((mesh) => {
+        if (!mesh.isMesh && !mesh.isPoints) return;
+        if (!mesh.material.isMeshStandardMaterial) extra.push(mesh);
+        if (mesh.frustumCulled && !mesh.isInstancedMesh && !mesh.geometry.boundingSphere)
+          bounds.add(mesh.geometry);
+      });
+      for (const geometry of bounds) {
+        geometry.computeBoundingSphere();
+        await checkpoint();
+      }
+      await compileMeshes(renderer, scene, camera, extra, contact.frame, link);
+      await swing.prepare((rig, eye) => {
+        const tools = [];
+        rig.traverseVisible((mesh) => {
+          if (mesh.isMesh) tools.push(mesh);
+        });
+        return compileMeshes(renderer, rig, eye, tools, null, link);
+      });
+      const first = renderer.info.programs.length;
+      contact.compile();
+      await link(first);
+    }
     try {
-      // Link while the image decoders run. Only reflect uniforms once the
-      // final upload has completed, never from a lost context's program list.
-      renderer.setRenderTarget(contact.frame);
-      renderer.compile(variants, camera, scene);
-      renderer.setRenderTarget(null);
-      progress();
-      await studio.images.upload(renderer, signal, progress);
-      signal.throwIfAborted();
-      loadingStep('Preparing materials…');
-      await linkPrograms(renderer, signal, progress);
-      signal.throwIfAborted();
+      // Decoders can overlap linking. No render target or borrowed mesh
+      // remains bound across a yield, a pause, or a graphics reset.
+      await Promise.all([
+        studio.images.upload(renderer, signal, progress, startup).then(() => loadingStep('Preparing materials…')),
+        preparePrograms(),
+      ]);
+      await checkpoint();
+      if (restoring) {
+        marks.restore();
+        structure.draw(clock);
+        room.tick(clock);
+        await checkpoint();
+      }
       loadingStep('Lighting the room…');
-      render(Infinity);
-      progress();
-      await finishDraw(renderer, signal);
-      signal.throwIfAborted();
+      updateSurfaces();
+      prepareView();
+      await checkpoint();
+      await capture(sight, finish);
+      await finish();
+      // The room can finish offscreen before the contact and hand passes.
+      // The two canvas draws must stay together: rAF can discard the buffer.
+      const arm = showArm();
+      renderScene(arm && poseArm(Infinity));
+      renderer.setRenderTarget(null);
+      await finish();
+      contact.finish(input.gait.travel);
+      if (arm) swing.draw(renderer);
+      await finish();
       loadingStep('Finishing surfaces…');
       film.material.uniforms.roomProbe.value = scene.environment;
-      primeSurfaces(renderer, scene, camera, variants, contact.frame);
-      progress();
-      await finishDraw(renderer, signal);
+      await primeSurfaces(renderer, scene, camera, variants, contact.frame, finish);
     } finally {
       film.material.uniforms.film.value.dispose();
       film.geometry.dispose();
@@ -876,6 +1007,7 @@ export async function play(data, { qa, audio, pause }) {
     }
   }
   function releaseApartment() {
+    frames.lost();
     data.room.studio.images.release();
     scene.traverse((node) => {
       node.geometry?.dispose();
@@ -883,7 +1015,7 @@ export async function play(data, { qa, audio, pause }) {
     });
   }
   if (equipment) {
-    await watchGraphics(renderer, pause, drawApartment, releaseApartment);
+    await watchGraphics(renderer, pause, drawApartment, releaseApartment, startup);
     // Apartment lighting installs its shadow hook on the first probe. Prepare
     // paint before Three builds each subsequent pass, including the mirror
     // and all six environment faces during WebGL recovery.
@@ -894,7 +1026,10 @@ export async function play(data, { qa, audio, pause }) {
       if (marks.sideDamage.value) marks.prepare(room.parts, camera, eye, target?.isWebGLCubeRenderTarget);
       shade.call(scene, device, world, eye, target);
     };
-  } else render(Infinity);
+  } else {
+    updateSurfaces();
+    render(Infinity);
+  }
   el('#start').textContent = '';
   wake();
 }

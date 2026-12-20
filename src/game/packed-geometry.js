@@ -35,10 +35,9 @@ async function compress(bytes) {
 
 // Split the original gzip files into independently readable runs. A part can
 // straddle two files, and the parent index addresses the *manifest*, not a run.
-export function meshInventory(source) {
-  const files = new Map(),
-    groups = new Map();
-  for (const [ordinal, p] of source.entries()) {
+function addRows(source, files, groups, start, end) {
+  for (let ordinal = start; ordinal < end; ordinal++) {
+    const p = source[ordinal];
     if (!files.has(p.file)) files.set(p.file, []);
     const file = files.get(p.file);
     if (!p.shard) {
@@ -67,6 +66,12 @@ export function meshInventory(source) {
     run.length += vertices * 32 + indices * 4;
     group.bytes += vertices * 35 + indices * 4;
   }
+}
+
+// The offline packer builds the same inventory in one pass.
+export function meshInventory(source) {
+  const files = new Map(), groups = new Map();
+  addRows(source, files, groups, 0, source.length);
   return { files, groups };
 }
 
@@ -96,11 +101,18 @@ function sealedBrick({ vertices, indices, bounds }, compressed) {
   return g;
 }
 
-export async function readPackedGeometry(source, read, unlit) {
-  const { files, groups } = meshInventory(source);
+export async function readPackedGeometry(source, read, unlit, startup, signal) {
+  const files = new Map(), groups = new Map();
+  for (let i = 0; i < source.length; i += 1024) {
+    if (startup) await startup.checkpoint(signal);
+    addRows(source, files, groups, i, Math.min(source.length, i + 1024));
+  }
   for (const [name, entries] of files) {
+    if (startup) await startup.checkpoint(signal);
     const data = await read(name, !!entries[0].block);
-    for (const entry of entries) {
+    for (let i = 0; i < entries.length; i++) {
+      if (startup && i % 16 === 0) await startup.checkpoint(signal);
+      const entry = entries[i];
       if (entry.block) {
         const block = new Uint8Array(data, ...entry.block);
         if (entry.length) entry.compressed = block;
@@ -108,6 +120,7 @@ export async function readPackedGeometry(source, read, unlit) {
       } else if (entry.length) {
         // Also accept original, unprepared apartment archives.
         entry.compressed = await compress(new Uint8Array(data, entry.offset, entry.length));
+        if (startup) await startup.checkpoint(signal);
       } else {
         entry.geometry = geometry(data, entry.offset, entry.vertices, entry.indices, unlit?.(entry));
       }

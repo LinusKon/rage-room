@@ -56,6 +56,9 @@ export function nearestSurface(ray) {
       iy = 1 / direction.y,
       iz = 1 / direction.z;
     for (const mesh of meshes) {
+      // Physics writes local matrices even when presentation is backlogged.
+      // Don't wait for a render to move a pickable shard or piece of furniture.
+      if (mesh.matrixWorldNeedsUpdate) mesh.updateMatrixWorld();
       const box = mesh.geometry.boundingBox;
       let distance = 0;
       if (box) {

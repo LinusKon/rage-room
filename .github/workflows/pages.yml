@@ -57,7 +57,7 @@ jobs:
         run: |
           previous="$RUNNER_TEMP/previous"
           mkdir "$previous"
-          git archive 37fdde7beb3aa7df91ebfb44c0002f26b9acc620 | tar -x -C "$previous"
+          git archive 8c63098d48d05f28be94cb1a8394929517255ede | tar -x -C "$previous"
           cp -R content "$previous/content"
           ln -s "$GITHUB_WORKSPACE/node_modules" "$previous/node_modules"
           npm --prefix "$previous" run build

@@ -467,19 +467,40 @@ function prepareProbe(_renderer, scene) {
 
 // Once the room is assembled, sample the actual light, finishes and windows in
 // all six directions. The moving bathroom reflection stays a separate live pass.
-function captureApartment(renderer, scene) {
+async function captureApartment(renderer, scene, finish) {
   const type = renderer.extensions.has('EXT_color_buffer_float') ? T.HalfFloatType : T.UnsignedByteType;
   const cube = new T.WebGLCubeRenderTarget(probeSize, { type });
   const eye = new T.CubeCamera(0.03, 4000, cube);
   eye.position.set(0, 1.36, -2.08);
-  eye.update(renderer, scene);
-  const pmrem = new T.PMREMGenerator(renderer),
-    dark = scene.environment;
-  scene.environment = pmrem.fromCubemap(cube.texture).texture;
-  scene.environmentIntensity = 0.17;
-  dark.dispose();
-  pmrem.dispose();
-  cube.dispose();
+  // Same cameras and face order as CubeCamera.update in r170. This target
+  // has no mipmaps; filter all six faces together only after the last one.
+  eye.updateMatrixWorld();
+  eye.coordinateSystem = renderer.coordinateSystem;
+  eye.updateCoordinateSystem();
+  const dark = scene.environment;
+  try {
+    for (const [face, camera] of eye.children.entries()) {
+      renderer.setRenderTarget(cube, face);
+      try {
+        renderer.render(scene, camera);
+      } finally {
+        renderer.setRenderTarget(null);
+      }
+      // Don't queue another view while this one is still on the GPU.
+      await finish();
+    }
+    cube.texture.needsPMREMUpdate = true;
+    const pmrem = new T.PMREMGenerator(renderer);
+    try {
+      scene.environment = pmrem.fromCubemap(cube.texture).texture;
+      scene.environmentIntensity = 0.17;
+    } finally {
+      pmrem.dispose();
+    }
+  } finally {
+    dark.dispose();
+    cube.dispose();
+  }
 }
 
 // The bathroom mirror faces -Z. The mirror rectangle itself is the near plane
@@ -753,13 +774,13 @@ export function apartmentLight(model, box) {
     dayExposure.value = 0;
     invalidateSun?.();
     prepareProbe(renderer, scene);
+    return async (sight, finish) => {
+      await captureApartment(renderer, scene, finish);
+      invalidateSun ??= cacheSun(scene, sun, sight);
+    };
   }
   function reflect(mirror) {
     return (renderer, scene, camera, parts, sight) => {
-      if (!dayExposure.value) {
-        captureApartment(renderer, scene);
-        invalidateSun ??= cacheSun(scene, sun, sight);
-      }
       // Never meter a bright pixel or the reflected eye. The viewer's crossing
       // of each partition changes exposure equally in both passes.
       const z = camera.position.z;

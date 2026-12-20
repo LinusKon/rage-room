@@ -51,8 +51,8 @@
     <main id="game" class="game" hidden aria-label="Rage Room game">
       <figure>
         <canvas
-          width="1600"
-          height="1000"
+          width="1"
+          height="1"
           tabindex="0"
           aria-label="Playable room. Press Escape to pause."
           aria-describedby="pause-keys"
@@ -70,7 +70,7 @@
       >
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6.5v11M15 6.5v11" /></svg>
       </button>
-      <dialog id="pause-menu" class="pause" aria-labelledby="pause-title">
+      <dialog id="pause-menu" class="pause" closedby="none" aria-labelledby="pause-title">
         <p id="world-name" class="pause-room">Room</p>
         <h2 id="pause-title">Paused</h2>
         <p id="pause-msg" class="pause-msg" role="alert" hidden></p>
@@ -125,7 +125,7 @@
       </dialog>
     </main>
 
-    <div id="lobby" class="lobby apartment" role="main">
+    <div id="lobby" class="lobby apartment poster-only" role="main">
       <div id="stage" aria-hidden="true">
         <img alt="" fetchpriority="high" />
         <video hidden muted playsinline loop preload="none" disablepictureinpicture></video>
@@ -173,6 +173,18 @@
           <span>Play</span>
         </button>
       </section>
+      <dialog id="graphics-error" aria-labelledby="graphics-title" aria-describedby="graphics-message">
+        <div class="section-head">
+          <h2 id="graphics-title">Graphics unavailable</h2>
+          <button class="glass round close" type="button" aria-label="Close">
+            <svg aria-hidden="true" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6" /></svg>
+          </button>
+        </div>
+        <p id="graphics-message">
+          Rage Room needs hardware-accelerated WebGL 2 and WebAssembly. The room hasn’t been downloaded.
+          Turn on graphics acceleration in your browser and restart it, or try a different browser.
+        </p>
+      </dialog>
       <dialog id="help" aria-labelledby="help-title">
         <div class="section-head">
           <h2 id="help-title">How to play</h2>
@@ -207,6 +219,7 @@
           <dd data-fullscreen hidden>F while playing</dd>
         </dl>
         <p>
+          Click inside the room to capture the mouse. Press Esc to release it and pause.
           Hold Q, move the mouse toward a tool and release Q. Hold click to cut, drill or spray.
           With the can, hold E. Move a little for a cap or farther for a color, then release E.
           Hold still for drips. Pause to undo up to 16 actions.
