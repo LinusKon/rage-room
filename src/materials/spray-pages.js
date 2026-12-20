@@ -1,107 +1,146 @@
-import * as T from 'three';
+import { applyDelta, packPage, reverseDelta, unpackPage } from './paint-codec.js';
+import { cell, pitch, pageBytes, paintCache } from './paint-cache.js';
 
-// A small chart fits in one page. Wall pages overlap by one texel on their
-// positive edges so a single hardware bilinear sample also works at a join.
-export const cell = 64,
-  pitch = cell + 1;
-const pageBytes = pitch * pitch * 4;
+export { cell, pitch };
 
-export function paintPages(send) {
-  const pages = [],
-    dirty = new Set();
-  let columns = 4,
-    walls = 0,
-    table,
-    full = false;
-  const ink = { value: texture(1) };
+const blank = packPage(new Uint8Array(pageBytes));
 
-  function texture(depth) {
-    const side = columns * pitch;
-    const map = new T.DataArrayTexture(null, side, side, depth);
-    map.magFilter = map.minFilter = T.LinearFilter;
-    // Three allocates and binds immutable storage before onUpdate. Upload
-    // straight from the pages, without a second, contiguous CPU atlas.
-    map.source.dataReady = false;
-    map.onUpdate = upload;
-    map.needsUpdate = true;
-    return map;
+// The logical page list is append-only between rewinds. A change to an old
+// page saves its original bytes once per gesture. New pages undo by truncation.
+export function paintPages(send, relocate, copy) {
+  const pages = [], tables = [], hot = new Set();
+  const cache = paintCache(send, publish, copy);
+  let current, scratch, walls = 0;
+
+  function allocate(chart) {
+    const page = { id: pages.length, chart, slot: -1, bytes: chart ? blank : new Uint8Array(pageBytes) };
+    pages.push(page);
+    return page;
   }
-  function upload() {
-    for (const index of full ? pages.keys() : dirty) {
-      const row = Math.floor(index / columns);
-      send((index % columns) * pitch, (row % columns) * pitch, Math.floor(row / columns), pitch, pages[index]);
+  function wall(chart) {
+    if (!(walls % 256)) {
+      const table = allocate(null);
+      table.entries = [];
+      tables.push(table);
     }
-    full = false;
-    dirty.clear();
+    const table = tables.at(-1);
+    chart.table = table;
+    chart.entry = walls++ % 256;
+    chart.cells = new Array(16);
+    table.entries.push(chart);
+    return (table.slot < 0 ? table.id : table.slot) * 256 + chart.entry;
   }
-  function restore() {
-    full = true;
-    ink.value.needsUpdate = true;
-  }
-  function allocate() {
-    const index = pages.length;
-    if (index === columns * columns * ink.value.image.depth) {
-      // Grow in ~2 MiB steps rather than doubling the whole array. Widen
-      // the layers past WebGL2's guaranteed depth; page IDs never change.
-      ink.value.dispose();
-      if (ink.value.image.depth === 256) columns *= 2;
-      const perLayer = columns * columns,
-        step = Math.max(128, perLayer);
-      ink.value = texture((Math.ceil((index + 1) / step) * step) / perLayer);
-      restore();
-    }
-    pages.push(new Uint8Array(pageBytes));
-    return index;
-  }
-  function write(index) {
-    if (!full) {
-      if (!dirty.size) ink.value.needsUpdate = true;
-      dirty.add(index);
-    }
-    return pages[index];
-  }
-  // Keep 256 wall directories per page in the same sampler. A directory
-  // holds 4x4 little-endian page numbers (+1, so zero means transparent).
-  function wall() {
-    if (walls % 256 === 0) table = allocate();
-    return table * 256 + (walls++ % 256);
-  }
-  function wallPage(key, x, y) {
-    const directory = Math.floor(key / 256);
-    const at = ((key % 256) * 16 + y * 4 + x) * 4;
-    const data = pages[directory];
-    let page = data[at] | (data[at + 1] << 8) | (data[at + 2] << 16);
+  function wallPage(chart, x, y) {
+    const cell = 4 * y + x;
+    let page = chart.cells[cell];
     if (!page) {
-      page = allocate() + 1;
-      write(directory);
-      data[at] = page;
-      data[at + 1] = page >> 8;
-      data[at + 2] = page >> 16;
+      page = chart.cells[cell] = allocate(chart);
+      page.cell = cell;
     }
-    return page - 1;
+    return page;
+  }
+  // Bind physical addresses in the existing strike texels. Wall charts share
+  // one small resident directory; its entries need no second shader lookup.
+  function publish({ chart, slot, cell, entries }) {
+    if (entries) {
+      for (const binding of entries) relocate(binding, slot * 256 + binding.entry);
+    } else if (!chart.table) relocate(chart, slot);
+    else {
+      const table = chart.table, at = (16 * chart.entry + cell) * 4, value = slot + 1;
+      table.bytes[at] = value;
+      table.bytes[at + 1] = value >> 8;
+      table.bytes[at + 2] = value >> 16;
+      cache.queue(table);
+    }
+  }
+  function cool(page) {
+    hot.delete(page);
+    page.bytes = packPage(page.bytes);
+  }
+  function write(page) {
+    const remember = current && page.id < current.length && !current.changed.has(page);
+    if (remember) current.changed.set(page, page.bytes);
+    if (remember || page.bytes.length !== pageBytes) {
+      const raw = new Uint8Array(pageBytes);
+      unpackPage(page.bytes, raw);
+      page.bytes = raw;
+    }
+    if (!hot.has(page)) {
+      if (hot.size >= 32) cool(hot.values().next().value);
+      hot.add(page);
+    }
+    cache.queue(page);
+    return page.bytes;
+  }
+  function begin() {
+    current = { length: pages.length, walls, bytes: 0, changed: new Map() };
+    return current;
+  }
+  function finish() {
+    if (!current) return;
+    const state = current;
+    current = undefined;
+    for (const [page, original] of state.changed) {
+      let before = original;
+      if (original.length !== pageBytes) {
+        scratch ??= new Uint8Array(pageBytes);
+        unpackPage(original, scratch);
+        before = scratch;
+      }
+      // A long pass can revisit a page already compacted during this gesture.
+      const after = page.bytes.length === pageBytes ? page.bytes : new Uint8Array(pageBytes);
+      if (after !== page.bytes) unpackPage(page.bytes, after);
+      const delta = reverseDelta(before, after);
+      if (!delta) state.changed.delete(page);
+      else {
+        // On a very sparse background the entire old page can be smaller
+        // than the list of changes. Share it, never duplicate the backing.
+        const full = original.length <= delta.length;
+        const data = full ? original : delta;
+        state.changed.set(page, { data, full });
+        state.bytes += data.byteLength;
+      }
+    }
+    for (const page of hot) cool(page);
+  }
+  function undo(state) {
+    finish();
+    while (pages.length > state.length) {
+      const page = pages.pop();
+      cache.remove(page);
+      hot.delete(page);
+      if (page.chart?.table) page.chart.cells[page.cell] = undefined;
+    }
+    walls = state.walls;
+    tables.length = Math.ceil(walls / 256);
+    if (walls % 256) tables.at(-1).entries.length = walls % 256;
+    for (const [page, { data, full }] of state.changed) {
+      if (full) page.bytes = data;
+      else {
+        let raw = page.bytes;
+        if (raw.length !== pageBytes) {
+          raw = new Uint8Array(pageBytes);
+          unpackPage(page.bytes, raw);
+        }
+        applyDelta(raw, data);
+        page.bytes = packPage(raw);
+      }
+      cache.queue(page);
+    }
+    if (!pages.length) cache.clear();
   }
   function clear() {
-    pages.length = walls = 0;
-    full = false;
-    dirty.clear();
-    columns = 4;
-    ink.value.dispose();
-    ink.value = texture(1);
+    current = scratch = undefined;
+    hot.clear();
+    tables.length = walls = pages.length = 0;
+    cache.clear();
   }
   return {
-    ink,
-    allocate,
-    wall,
-    wallPage,
-    write,
-    restore,
-    clear,
-    get bytes() {
-      return pages.length * pageBytes;
-    },
-    get layers() {
-      return Math.ceil(pages.length / (columns * columns));
-    },
+    ink: cache.ink, allocate, wall, wallPage, write, begin, finish, undo, clear,
+    prepare: (visible, probe) => cache.prepare(pages, visible, probe), restore: cache.restore,
+    stats: () => ({ ...cache.stats(), pages: pages.length, rawBytes: pages.length * pageBytes, hot: hot.size }),
+    get bytes() { let n = 0; for (const page of pages) n += page.bytes.byteLength; return n; },
+    get layers() { return cache.layers; },
   };
 }
 

@@ -134,28 +134,68 @@ export function deposit(s, prev, held, dt) {
   held.bead = t;
 }
 
-export function createSpray(attach, send) {
-  const store = paintPages(send),
-    tiles = new Map();
-  function chartFor(sample, i, j, walls) {
+// Limit a dense part's index to the actual stroke rectangles, including the
+// bilinear neighbourhood and the shader's full projection depth. Rectangles
+// may stay conservatively large after Undo; they never clip a surviving pixel.
+function chartBounds(binding) {
+  const { localPoint: p, localNormal: n } = binding.refs[0];
+  if (binding.table) {
+    const x = Math.abs(n.x) > 0.5 ? 0.002 : span / 2;
+    const z = Math.abs(n.z) > 0.5 ? 0.002 : span / 2;
+    return [p.x - x, p.y - span / 2, p.z - z, p.x + x, p.y + span / 2, p.z + z];
+  }
+  if (!binding.rect) return [];
+  // Near the shader's tangent-basis switch a float32 normal may select
+  // the other axis. Fall back to the full strike sphere in that case.
+  if (Math.abs(n.lengthSq() - 1) > 1e-5 || Math.abs(Math.abs(n.y) - 0.91) < 1e-6) return;
+  const [x0, y0, x1, y1] = binding.rect;
+  const t = new T.Vector3().crossVectors(n, Math.abs(n.y) > 0.91 ? across : vertical).normalize();
+  const u = new T.Vector3().crossVectors(n, t);
+  const box = [];
+  for (const k of ['x', 'y', 'z']) {
+    const a = t[k] * ((x0 - 1) / scale - patch / 2), b = t[k] * ((x1 + 2) / scale - patch / 2);
+    const c = u[k] * ((y0 - 1) / scale - patch / 2), d = u[k] * ((y1 + 2) / scale - patch / 2);
+    const depth = Math.abs(n[k]) * 0.024 + 0.0001;
+    box.push(p[k] + Math.min(a, b) + Math.min(c, d) - depth);
+    box.push(p[k] + Math.max(a, b) + Math.max(c, d) + depth);
+  }
+  return [box[0], box[2], box[4], box[1], box[3], box[5]];
+}
+
+export function createSpray(attach, send, { copy, move, invalidate } = {}) {
+  const store = paintPages(send, relocate, copy), tiles = new Map(), charts = [];
+  function relocate(binding, index) {
+    for (const ref of binding.refs) {
+      if (ref.index === index) continue;
+      ref.index = index;
+      move?.(ref.record, index);
+    }
+  }
+  function bind(binding, ref) {
+    ref.record = attach(ref);
+    binding.refs.push(ref);
+  }
+  function chartFor(sample, i, j, walls, order) {
     const { axis, u, plane, sign, chart } = sample;
     if (chart) {
       const { piece, id, n, right, up, inside } = chart;
       const key = `${piece}:${inside}:${n.x}:${n.y}:${n.z}:${Math.round(plane * 1000)}:${i}:${j}`;
       if (tiles.has(key)) return tiles.get(key);
-      const slot = store.allocate();
+      const slot = { key, order, refs: [] };
+      slot.page = store.allocate(slot);
       tiles.set(key, slot);
+      charts.push(slot);
       const center = n
         .clone()
         .multiplyScalar(plane)
         .addScaledVector(right, (i + 0.5) * patch)
         .addScaledVector(up, (j + 0.5) * patch);
-      attach({
+      bind(slot, {
         piece,
         id,
         localPoint: center,
         localNormal: n,
-        index: slot,
+        index: slot.page.slot,
         axis: inside ? 8 : 7,
         reach: patch,
       });
@@ -163,8 +203,10 @@ export function createSpray(attach, send) {
     }
     const key = `${axis}:${sign}:${Math.round(plane * 1000)}:${i}:${j}`;
     if (tiles.has(key)) return tiles.get(key);
-    const layer = store.wall();
+    const layer = { key, order, refs: [] };
+    const directory = store.wall(layer);
     tiles.set(key, layer);
+    charts.push(layer);
     const center = new T.Vector3(),
       normal = new T.Vector3();
     normal[axis] = sign;
@@ -181,19 +223,19 @@ export function createSpray(attach, send) {
         max.y <= j * span
       )
         continue;
-      attach({
+      bind(layer, {
         piece: p.index,
         id: p.id,
         localPoint: center,
         localNormal: normal,
-        index: layer,
+        index: directory,
         axis: 4,
         reach: span,
       });
     }
     return layer;
   }
-  function raster(s, walls) {
+  function raster(s, walls, order = 0) {
     const { x0, y0, x, y, r, dose, run } = s,
       dx = x - x0,
       dy = y - y0,
@@ -210,11 +252,20 @@ export function createSpray(attach, send) {
     const stride = s.chart ? cell : size;
     for (let j = Math.floor(lo / stride); j <= Math.floor(hi / stride); j++)
       for (let i = Math.floor(left / stride); i <= Math.floor(right / stride); i++) {
-        const slot = chartFor(s, i, j, walls);
+        const slot = chartFor(s, i, j, walls, order);
         const ox = i * stride,
           oy = j * stride;
         const maxX = Math.min(right, ox + stride - 1),
           maxY = Math.min(hi, oy + stride - 1);
+        if (s.chart) {
+          const x0 = Math.max(0, left - ox), y0 = Math.max(0, lo - oy), x1 = maxX - ox, y1 = maxY - oy;
+          const rect = slot.rect;
+          if (!rect || x0 < rect[0] || y0 < rect[1] || x1 > rect[2] || y1 > rect[3]) {
+            slot.rect = rect ? [Math.min(rect[0], x0), Math.min(rect[1], y0), Math.max(rect[2], x1), Math.max(rect[3], y1)] : [x0, y0, x1, y1];
+            slot.bounds = undefined;
+            invalidate?.(s.chart.piece);
+          }
+        }
         // Include the preceding page when the stroke touches its overlap.
         const firstX = Math.max(0, Math.floor((left - ox - 1) / cell)),
           firstY = Math.max(0, Math.floor((lo - oy - 1) / cell));
@@ -236,7 +287,7 @@ export function createSpray(attach, send) {
             w = (v - dy * t) / r;
           const d = h * h + w * w * (run ? 1 : 0.79);
           if (d >= 1) continue;
-          data ??= store.write(s.chart ? slot : store.wallPage(slot, col, row));
+          data ??= store.write(s.chart ? slot.page : store.wallPage(slot, col, row));
           const k = (b - py) * pitch + a - px;
           // Store optical depth, not individual flecks at the atlas's 6 mm
           // pitch. A skewed fan splits into two faint lobes outside the core.
@@ -261,13 +312,45 @@ export function createSpray(attach, send) {
     }
   }
   function clear() {
-    if (!tiles.size) return;
+    charts.length = 0;
     tiles.clear();
     store.clear();
   }
+  function begin() {
+    const state = store.begin();
+    state.charts = charts.length;
+    return state;
+  }
+  function undo(state) {
+    store.undo(state);
+    while (charts.length > state.charts) tiles.delete(charts.pop().key);
+  }
+  function replay(hits, mark) {
+    // The chart stays at the point when it was first attached. Recolouring
+    // an old chart never moves it above a subsequent scratch or saw cut.
+    let cursor = 0;
+    for (let i = 0; i <= hits.length; i++) {
+      while (cursor < charts.length && charts[cursor].order === i) {
+        for (const ref of charts[cursor++].refs) ref.record = attach(ref);
+      }
+      if (i < hits.length) mark(hits[i]);
+    }
+  }
+  function boxes(field) {
+    const result = new Map();
+    for (const binding of charts) {
+      for (const ref of binding.refs) {
+        if (field[ref.piece * 4 + 2] < 8) continue;
+        const box = binding.bounds ??= chartBounds(binding);
+        if (box) result.set(ref.record, box);
+      }
+    }
+    return result;
+  }
   return {
     ink: store.ink,
-    raster,
+    raster, begin, finish: store.finish, undo, replay, boxes,
+    prepare: store.prepare, stats: store.stats,
     clear,
     restore: store.restore,
     get bytes() {

@@ -1,25 +1,67 @@
-import { RepeatWrapping, Texture } from 'three';
+import { DataTexture, LinearFilter, LinearMipmapLinearFilter, RedFormat, RepeatWrapping, RGFormat, ShaderChunk, Texture } from 'three';
 import { idleTimer, loadingStep } from './apartment-load.js';
 
 // Share one cursor rather than retaining one pending decoded image per surface.
 async function visit(entries, limit, work) {
   const pending = entries.values();
   async function run() {
-    for (const entry of pending) await work(entry);
+    const scratch = {};
+    for (const entry of pending) await work(entry, scratch);
   }
   await Promise.all(Array.from({ length: Math.min(limit, entries.length) }, run));
 }
 
-export function apartmentImages(textures, url) {
-  const entries = [];
+// RGB8 is backed by four bytes on Metal. Store the exact three bytes in two
+// native planes. In particular, Z is authored, not sqrt(1 - X² - Y²).
+const normalChunk = ShaderChunk.normal_fragment_maps.replaceAll(
+  'texture2D( normalMap, vNormalMapUv ).xyz',
+  'vec3(texture2D(normalMap,vNormalMapUv).rg,texture2D(normalZ,vNormalMapUv).r)',
+);
+function plane(format) {
+  const map = new DataTexture(null, 1, 1, format);
+  map.wrapS = map.wrapT = RepeatWrapping;
+  map.anisotropy = 4;
+  map.generateMipmaps = true;
+  map.minFilter = LinearMipmapLinearFilter;
+  map.magFilter = LinearFilter;
+  return map;
+}
+
+function put(renderer, map, image) {
+  try {
+    map.image = image;
+    map.needsUpdate = true;
+    renderer.initTexture(map);
+  } finally {
+    map.image = null;
+  }
+}
+
+export function apartmentImages(textures, url, normals = new Set()) {
+  const entries = [], depth = new WeakMap();
   for (const [name, space] of textures) {
-    const map = new Texture();
+    // Without a native pixel-copy API, retain the original RGB upload.
+    const split = normals.has(name) && typeof VideoFrame === 'function';
+    const map = split ? plane(RGFormat) : new Texture();
     map.flipY = false;
     map.wrapS = map.wrapT = RepeatWrapping;
     map.colorSpace = space;
     map.anisotropy = 4;
+    if (split) depth.set(map, plane(RedFormat));
     textures.set(name, map);
     entries.push({ map, href: url(name) });
+  }
+  function bindNormal(material) {
+    const z = depth.get(material.normalMap);
+    if (!z) return;
+    material.defines.SPLIT_NORMAL = 1;
+    const shade = material.onBeforeCompile;
+    material.onBeforeCompile = (shader) => {
+      shade(shader);
+      shader.uniforms.normalZ = { value: z };
+      shader.fragmentShader = `uniform sampler2D normalZ;
+        ${shader.fragmentShader.replace('#include <normal_fragment_maps>', normalChunk)}`;
+    };
   }
   // Keep the original compressed bytes. Context recovery must also work offline,
   // after the browser has evicted the response or the site has been updated.
@@ -29,29 +71,60 @@ export function apartmentImages(textures, url) {
     });
   }
   function upload(renderer, signal, progress) {
-    let count = 0;
-    return visit(entries, 3, async ({ map, blob }) => {
+    // copyTo reuses one packed buffer per decoder instead of allocating an
+    // ImageData and a canvas per image. Only the read can overlap; the two
+    // GPU uploads below are synchronous and share their staging buffers.
+    let count = 0, xy, z;
+    async function split(bitmap, map, blue, scratch) {
+      const { width, height } = bitmap, n = width * height;
+      if (!scratch.bytes || scratch.bytes.length < 4 * n) scratch.bytes = new Uint8Array(4 * n);
+      const bytes = scratch.bytes;
+      const frame = new VideoFrame(bitmap, { timestamp: 0 });
+      const bgr = frame.format?.startsWith('BGR');
+      try {
+        const packed = bgr || frame.format?.startsWith('RGB');
+        await frame.copyTo(bytes, packed ? {} : { format: 'RGBA' });
+      } finally {
+        frame.close();
+      }
+      signal.throwIfAborted();
+      if (!z || z.length < n) {
+        xy = new Uint8Array(2 * n);
+        z = new Uint8Array(n);
+      }
+      const red = bgr ? 2 : 0, depth = 2 - red;
+      for (let i = 0; i < n; i++) {
+        xy[2 * i] = bytes[4 * i + red];
+        xy[2 * i + 1] = bytes[4 * i + 1];
+        z[i] = bytes[4 * i + depth];
+      }
+      put(renderer, map, { width, height, data: xy });
+      put(renderer, blue, { width, height, data: z });
+    }
+    return visit(entries, 3, async ({ map, blob }, scratch) => {
       signal.throwIfAborted();
       // Same unpack flags as the original WebGL upload, including the data
       // channels in the relief maps. ImageBitmap ignores WebGL's pixelStorei.
       const bitmap = await createImageBitmap(blob, { premultiplyAlpha: 'none', colorSpaceConversion: 'none' });
       try {
         signal.throwIfAborted();
-        map.image = bitmap;
-        map.needsUpdate = true;
-        renderer.initTexture(map);
+        const blue = depth.get(map);
+        if (blue) await split(bitmap, map, blue, scratch);
+        else put(renderer, map, bitmap);
         progress();
         if (++count % 8 === 0) loadingStep(`Applying textures · ${count} / ${entries.length}`);
       } finally {
-        map.image = null;
         bitmap.close();
       }
     });
   }
   function release() {
-    for (const { map } of entries) map.dispose();
+    for (const { map } of entries) {
+      map.dispose();
+      depth.get(map)?.dispose();
+    }
   }
-  return { fetch: load, upload, release };
+  return { fetch: load, upload, release, bindNormal };
 }
 
 // Don't synchronously query every uniform while the driver is still linking.

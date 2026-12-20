@@ -26,6 +26,8 @@ Rage Room is a first-person physics sandbox in a furnished apartment. It runs in
 
 Both wheels keep the mouse captured. Release the key without moving to keep your selection. Press Esc to cancel and pause.
 
+Paint stays on the surface for the whole session, even after it falls out of the 16-action undo history. Breaking a painted object carries the paint onto its pieces. Restarting the room or leaving the game clears it.
+
 Keep the chainsaw or drill on a surface to work through it. The spray can only paints. Pick one of 20 fal colors on the outer ring. The inner ring goes from Needle for fine lines to Fat Boy for broad strokes. Hold still to make the paint drip. The hand shakes the can between long passes. Spray again to interrupt. A continuous pass takes one undo step, even across several objects.
 
 On a touchscreen, drag the left stick to move and swipe the room to look around. Tap the tool icon to switch. Tap the swatch to choose paint and a cap, then tap Done. Aim with the dot, then tap to hit or hold and drag to paint.
@@ -46,7 +48,7 @@ npm run dev
 
 Open the local URL printed by Vite. If you already downloaded the pack, use `npm run assets -- /path/to/apartment-v6.zip` instead of `npm run assets`. When upgrading from an older pack, move the entire `content/` folder aside first. Mixing packs can include obsolete assets in a build.
 
-`npm test` runs the physics, materials and controls tests. `npm run build` creates a static site in `dist/`. Serve it with `npm run preview` rather than opening the HTML as a file.
+`npm test` runs the physics, materials and controls tests. Both `npm run dev` and `npm run build` prepare the geometry in `packed/` from the installed pack. The browser downloads the whole room up front but unpacks hidden bricks and fragments only when needed. `npm run build` creates a static site in `dist/`. Serve it with `npm run preview` rather than opening the HTML as a file.
 
 ## How it works
 

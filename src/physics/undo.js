@@ -114,6 +114,11 @@ export function createUndo() {
     get length() {
       return states.length;
     },
+    get paintBytes() {
+      let total = 0;
+      for (const state of states) total += state.paint?.bytes ?? 0;
+      return total;
+    },
     get bytes() {
       let total = 0;
       for (const state of states) {

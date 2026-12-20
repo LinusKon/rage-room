@@ -97,7 +97,7 @@ function net(part) {
   }
   const grid = quilt(nodes, cols, rows, w, rest, uv),
     { poses } = grid;
-  function skin(position, supports) {
+  function skin() {
     for (let i = 0; i < nodes.length; i++) {
       const n = nodes[i];
       frame(i, n.transform).multiply(n.basis);
@@ -114,7 +114,7 @@ function net(part) {
       for (let d = 0, k = i * 12; d < 3; d++)
         for (let j = d; j < 15; j += 4) poses[k++] = 0.5 * center[j] + 0.125 * (l[j] + r[j] + t[j] + b[j]);
     }
-    grid.deform(supports);
+    grid.deform();
   }
   // Keep the same vertex layout at rest, during a pull and on rewind.
   // The two skins change normals, the split piping keeps its authored ones.
@@ -139,6 +139,7 @@ function net(part) {
     skin,
     links,
     xyz: grid.xyz,
+    fit: grid.fit,
     cols,
     rows,
     layer,
@@ -241,7 +242,7 @@ function loftContact(duvet, knit) {
     offsets[index + 1] = v.y;
     offsets[index + 2] = v.z;
   }
-  let version, attached;
+  let version, attached, border;
   return (position) => {
     const g = duvet.part.mesh.geometry,
       skin = g.attributes.position;
@@ -253,13 +254,28 @@ function loftContact(duvet, knit) {
         attached ??= new Uint8Array(2 * duvet.layer);
         attached.fill(0);
         for (let i = 0; i < g.drawRange.count; i++) attached[g.index.array[i]] = 1;
-      } else attached = undefined;
+        // A cut can remove the sample at the middle of a three-stitch
+        // cell without removing its lip. Move that sample to surviving down.
+        border ??= new Map();
+        border.clear();
+        for (let y = 0; y < duvet.rows; y += 3)
+          for (let x = 0; x < duvet.cols; x += 3) {
+            const i = y * duvet.cols + x;
+            if (attached[i]) continue;
+            for (let j = Math.max(0, y - 1); j <= Math.min(y + 1, duvet.rows - 1); j++)
+              for (let k = Math.max(0, x - 1); k <= Math.min(x + 1, duvet.cols - 1); k++) {
+                const q = j * duvet.cols + k;
+                if (attached[q]) border.set(i, q);
+              }
+          }
+      } else attached = border = undefined;
     }
     bins.fill(-1);
     let n = 0;
     for (let j = 0; j < duvet.rows; j += 3)
       for (let i = 0; i < duvet.cols; i += 3) {
-        const index = j * duvet.cols + i;
+        const sample = j * duvet.cols + i,
+          index = border?.get(sample) ?? sample;
         a.fromBufferAttribute(skin, index);
         b.fromBufferAttribute(skin, index + duvet.layer);
         v.subVectors(b, a).multiplyScalar(0.5);
@@ -288,6 +304,71 @@ function loftContact(duvet, knit) {
         const value = xyz[k + c] + (lo + (hi - lo) * t[i]);
         xyz[k + c] = c === 1 ? Math.max(0.002, value) : value;
       }
+    }
+  };
+}
+
+// The foam can rebound above its rigid collision box. Gather only those
+// crests, locally: lifting the whole bed to the tallest point would move
+// untouched pleats and hems. Both blankets share this small contact map.
+function mattressContact(part) {
+  const { min, max } = part.box,
+    step = 0.04,
+    w = Math.ceil((max.x - min.x) / step) + 2,
+    h = Math.ceil((max.z - min.z) / step) + 2;
+  let heights, version;
+  function gather(g) {
+    const v = g.attributes.position;
+    if (version === v.version) return;
+    version = v.version;
+    heights ??= new Float32Array(w * h);
+    heights.fill(0);
+    // The ticking still has some long triangles. Cover the whole projected
+    // face, not just its corners, and respect the current cut index.
+    const index = g.index.array,
+      n = Math.min(g.drawRange.count, g.index.count);
+    for (let i = 0; i < n; i += 3) {
+      const a = index[i],
+        b = index[i + 1],
+        c = index[i + 2],
+        y = Math.max(v.getY(a), v.getY(b), v.getY(c));
+      if (y <= max.y) continue;
+      const left = Math.max(0, Math.floor((Math.min(v.getX(a), v.getX(b), v.getX(c)) - min.x) / step)),
+        right = Math.min(w - 1, 2 + Math.floor((Math.max(v.getX(a), v.getX(b), v.getX(c)) - min.x) / step)),
+        top = Math.max(0, Math.floor((Math.min(v.getZ(a), v.getZ(b), v.getZ(c)) - min.z) / step)),
+        bottom = Math.min(h - 1, 2 + Math.floor((Math.max(v.getZ(a), v.getZ(b), v.getZ(c)) - min.z) / step));
+      for (let r = top; r <= bottom; r++)
+        for (let k = r * w + left; k <= r * w + right; k++) heights[k] = Math.max(heights[k], y);
+    }
+  }
+  return (sheet) => {
+    if (part.loose) return;
+    const g = part.mesh.geometry,
+      raised = g.boundingBox.max.y > max.y + 0.0012;
+    if (raised) gather(g);
+    const { xyz, layer, sliding } = sheet;
+    if (!raised && sliding) return;
+    for (let i = 0; i < layer; i++) {
+      const a = 3 * i,
+        b = a + 3 * layer;
+      // A pull can turn over just one fold. Choose the loaded face before
+      // lifting it, or the rebounding foam can push it through its mate.
+      const flipped = sliding && xyz[a + 1] < xyz[b + 1],
+        bottom = flipped ? a : b,
+        top = flipped ? b : a,
+        y = xyz[bottom + 1];
+      if (y < max.y || y > g.boundingBox.max.y + 0.01) continue;
+      const x = xyz[bottom],
+        z = xyz[bottom + 2];
+      if (x < min.x || x > max.x || z < min.z || z > max.z) continue;
+      if (raised) {
+        const k = (1 + Math.floor((z - min.z) / step)) * w + 1 + Math.floor((x - min.x) / step);
+        xyz[bottom + 1] = Math.max(y, heights[k] + 0.0012);
+      }
+      // Keep a compressed seam after a blow, but never thicken a fold
+      // that's already almost vertical after a pull.
+      const gap = sliding ? Math.min(0.003, xyz[top + 1] - y) : 0.003;
+      xyz[top + 1] = Math.max(xyz[top + 1], xyz[bottom + 1] + gap);
     }
   };
 }
@@ -374,7 +455,8 @@ export function createDrapes(parts, redraw) {
       }
     } else if (solids.has(p.role) && p.size.lengthSq() > 0.08) obstacles.push(p);
   }
-  const all = [...sheets.values()];
+  const all = [...sheets.values()],
+    mattresses = new Map();
   for (const sheet of all) {
     const p = sheet.part;
     sheet.drag = sheet.article ? 1 - (sheet.pattern ? 0.015 : 0.036) / (p.motion?.tail ?? 1) : 0.99;
@@ -400,6 +482,13 @@ export function createDrapes(parts, redraw) {
             : (sheet.article || q.role === 'mattress' || q.role === 'seat') &&
               footprint.intersectsBox(q.box)),
       );
+    }
+    if (sheet.fit) {
+      const pad = sheet.supports.find((q) => q.role === 'mattress' && q.weave === 'foam');
+      if (pad) {
+        if (!mattresses.has(pad)) mattresses.set(pad, mattressContact(pad));
+        sheet.mattress = mattresses.get(pad);
+      }
     }
     if (p.study === 'folded-clothes')
       drawers.push({ sheet, previous: new T.Vector3(), shift: new T.Vector3() });
@@ -704,9 +793,10 @@ export function createDrapes(parts, redraw) {
       if (vent?.open && vent.tick < gustTicks) vent.skin(position, vent.tick);
     }
     const sheet = sheets.get(p);
-    if (sheet?.changed || sheet?.bearing)
-      sheet.skin(position, sheet.article ? sheet.bearing : sheet.supports);
+    if (sheet?.changed || sheet?.bearing) sheet.skin(position, sheet.bearing);
     sheet?.loft?.(position);
+    sheet?.fit?.(sheet.supports);
+    sheet?.mattress?.(sheet);
     if (sheet?.shade) sheet.shade();
     else p.mesh.geometry.computeBoundingBox();
     if (!sheet?.changed) return;
@@ -723,7 +813,8 @@ export function createDrapes(parts, redraw) {
     for (const vent of vents.values()) if (vent.open) result.push({ vent, tick: vent.tick });
     for (const s of all)
       if (s.changed) {
-        const data = new Float32Array(s.nodes.length * 7);
+        // Rounding the affine grid's knots changes the fitted skin on undo.
+        const data = s.layer ? new Float64Array(s.nodes.length * 7) : new Float32Array(s.nodes.length * 7);
         s.nodes.forEach((n, i) => {
           n.p.toArray(data, 7 * i);
           n.old.toArray(data, 7 * i + 3);

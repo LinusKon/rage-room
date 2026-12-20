@@ -19,6 +19,7 @@ import { isAssembly, isAcrylic, isDown, lightSources, powered } from '../physics
 import { edgeFill } from '../render/reveal.js';
 import { scanNormals } from '../render/scan-normals.js';
 import { finishBatches } from '../render/finish-batches.js';
+import { isIdentity } from '../render/surface-bounds.js';
 
 // Photo ID, surface class, piece ID and optical depth in depthStep units. A release removes its own
 // pixels from the plate, not a screen-space rectangle around the collision.
@@ -1214,8 +1215,11 @@ export function buildRoom({
     mesh.matrix.copy(fit);
     mesh.matrixWorldNeedsUpdate = true;
     actors.add(mesh);
-    geometry.computeBoundingBox();
-    const box = new T.Box3().setFromObject(mesh, true),
+    // The sealed courses carry exact build-time extents. A transformed
+    // mesh still needs the tight world-space test against its vertices.
+    const sealed = spec.role === 'brick' && geometry.boundingBox && isIdentity(fit);
+    if (!sealed) geometry.computeBoundingBox();
+    const box = new T.Box3().setFromObject(mesh, !sealed),
       center = box.getCenter(new T.Vector3()),
       size = box.getSize(new T.Vector3());
     const local = fit.clone().premultiply(new T.Matrix4().makeTranslation(-center.x, -center.y, -center.z));

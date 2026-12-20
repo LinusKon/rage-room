@@ -10,12 +10,12 @@ import { loadingStep, roomAsset } from './apartment-load.js';
 import { readPackedGeometry, cutCache } from './packed-geometry.js';
 
 // Load the mesh and texture URLs only after the player enters the apartment.
-const urls = import.meta.glob('../../content/apartment/{flat.json,flat*.bin,T*.webp}', {
+const urls = import.meta.glob(['../../content/apartment/T*.webp', '../../packed/{flat.json,*.bin}'], {
   eager: true,
   query: '?url',
   import: 'default',
 });
-const url = (name) => urls['../../content/apartment/' + name];
+const url = (name) => urls['../../packed/' + name] ?? urls['../../content/apartment/' + name];
 // Five curled sepals grow out of the same little socket as the stalk.
 // Fold the skirt of a closed profile, leaving the two stem rings round.
 function shapeCalyx(g, seed) {
@@ -262,6 +262,7 @@ export async function loadApartment(colors) {
     url('flat.json'), (response) => response.json(),
   );
   const textures = new Map(),
+    normals = new Set(),
     files = new Set(),
     scenery = [];
   const workwear = new URL('../../content/apartment/workwear.webp', import.meta.url).href;
@@ -281,10 +282,16 @@ export async function loadApartment(colors) {
       continue;
     }
     if (p.texture) textures.set(p.texture, T.SRGBColorSpace);
-    if (typeof p.relief === 'string' && p.relief) textures.set(p.relief, T.NoColorSpace);
+    if (typeof p.relief === 'string' && p.relief) {
+      textures.set(p.relief, T.NoColorSpace);
+      normals.add(p.relief);
+    }
   }
+  // The arm and tools use their own shader family, not the room's materials.
+  for (const p of source) if (!p.shard && p.profile === 'instrument') normals.delete(p.relief);
   const images = apartmentImages(textures, (name) =>
     name === workwear || name === patina || name === relief || name === grain ? name : url(name),
+    normals,
   );
   const batch = new AbortController();
   const total = textures.size + files.size;
@@ -294,15 +301,18 @@ export async function loadApartment(colors) {
     loadingStep(`Loading room · ${++received} / ${total}`);
     return result;
   }
-  function readMesh(file) {
+  function readMesh(file, sealed) {
     return download(url(file), (response) => {
-      if (!compression) return response.arrayBuffer();
+      if (sealed || !compression) return response.arrayBuffer();
       return new Response(response.body.pipeThrough(new DecompressionStream(compression))).arrayBuffer();
     });
   }
   let groups;
   try {
-    [groups] = await Promise.all([readPackedGeometry(source, readMesh), images.fetch(download)]);
+    [groups] = await Promise.all([
+      readPackedGeometry(source, readMesh, (p) => p.profile === 'exterior' && Object.hasOwn(radiance, p.role)),
+      images.fetch(download),
+    ]);
   } catch (error) {
     batch.abort();
     throw error;
@@ -398,7 +408,7 @@ export async function loadApartment(colors) {
       parquet = role === 'tile' && kind === 'wood';
     const plant = p.study === 'plant' ? p.kind : '';
     if (plant === 'fabric') shapeBlade(g, p.part);
-    g.computeBoundingBox();
+    if (!g.boundingBox) g.computeBoundingBox();
     if (plant === 'wood' && g.boundingBox.max.y - g.boundingBox.min.y < 0.1 && p.color[0] > p.color[1]) {
       // Closed, copper-red stipules protect the unfurling tips of a rubber plant.
       color.setHex(0x9e4629);
@@ -590,7 +600,10 @@ export async function loadApartment(colors) {
   dressBedside(parts, pieces, fragments, regions, layout.placed, key);
   fragments.clear();
   const light = apartmentLight(model, layout.box);
-  for (const { material } of scenery) material.onBeforeCompile = light.shade;
+  for (const { material } of scenery) {
+    material.onBeforeCompile = light.shade;
+    images.bindNormal(material);
+  }
   function material(source, shared, helpers) {
     const mat = studioMaterial(source, shared, helpers),
       base = mat.onBeforeCompile;
@@ -606,6 +619,7 @@ export async function loadApartment(colors) {
         shader.uniforms.contactRelief = { value: textures.get(relief) };
       if (mat.defines.WALL_MIRROR) mirror.shade(shader);
     };
+    images.bindNormal(mat);
     return mat;
   }
   const studio = {

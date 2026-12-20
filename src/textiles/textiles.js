@@ -127,7 +127,7 @@ export function seamAt(hit, hits) {
     anchor ?? {
       origin: hit.localPoint,
       normal: hit.weave === 'pile' ? new T.Vector3(0, 1, 0) : normal,
-      index: hits.length,
+      index: hit.ordinal ?? hits.length,
     }
   );
 }
@@ -1170,6 +1170,7 @@ function panel(p, drapes, fibreMaterial) {
     restore(saved) {
       rewind = saved;
     },
+    duvet: p.role === 'duvet',
     cover: p.role === 'bedding',
   };
 }
@@ -1344,8 +1345,9 @@ export function createTextiles(parts) {
   }
   function tick(now) {
     if (!active.size) return false;
-    // Resolve the down before fitting the knit to this frame's creases.
-    for (const cloth of active) if (!cloth.cover && !cloth.draw(now)) active.delete(cloth);
+    // Fit from the mattress outwards, independent of which layer woke first.
+    for (const cloth of active) if (!cloth.duvet && !cloth.cover && !cloth.draw(now)) active.delete(cloth);
+    for (const cloth of active) if (cloth.duvet && !cloth.draw(now)) active.delete(cloth);
     for (const cloth of active) if (cloth.cover && !cloth.draw(now)) active.delete(cloth);
     return true;
   }

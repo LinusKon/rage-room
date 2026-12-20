@@ -1,12 +1,16 @@
 """Validate the static site and play the apartment under its GitHub Pages path."""
+import argparse
 import gzip
+import hashlib
 import json
 import math
 import os
 import re
+import shutil
 import sys
 import tempfile
 import threading
+import zlib
 from datetime import datetime, timedelta, timezone
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -45,22 +49,41 @@ def validate(site):
     required.update(manifests)
     chunks = {}
     manifest = json.loads((site / manifests[0]).read_bytes())
-    compressed = manifest.get('compression') == 'gzip'
+    require(manifest.get('compression') == 'gzip', 'Unexpected mesh encoding')
     for piece in manifest['pieces']:
         filename = piece['file']
-        require(re.fullmatch(r'flat\d+\.bin', filename, re.ASCII), 'Unexpected apartment chunk')
-        end = piece['offset'] + piece['vertices'] * 32 + piece['indices'] * 4
-        chunks[filename] = max(chunks.get(filename, 0), end)
+        require(re.fullmatch(r'(?:cold-)?flat\d+\.bin', filename, re.ASCII), 'Unexpected apartment chunk')
+        cold = filename.startswith('cold-')
+        require(cold == (piece['shard'] or piece['role'] == 'brick'), 'Wrong mesh stream')
+        length, blocks = chunks.get(filename, (0, []))
+        size = piece['vertices'] * 32 + piece['indices'] * 4
+        if cold:
+            # One independent deflate stream per brick or consecutive run of fragments.
+            if 'block' in piece:
+                offset, count = piece['block']
+                require(count > 0 and offset == (sum(blocks[-1][:2]) if blocks else 0), 'Invalid block offset')
+                blocks.append([offset, count, 0])
+            require(blocks and ('block' in piece or piece['shard']), 'Missing compressed block')
+            blocks[-1][2] += size
+        else:
+            require(piece['offset'] == length, 'Unexpected mesh offset')
+        chunks[filename] = length + size, blocks
     require(chunks, 'Empty apartment')
-    for filename, length in chunks.items():
+    for filename, (length, blocks) in chunks.items():
         stem = Path(filename).stem
         matches = [name for name in sizes if re.fullmatch(rf'assets/{stem}-[\w-]{{8}}\.bin', name, re.ASCII)]
-        require(len(matches) == 1 and length <= 22_000_000, f'Invalid apartment chunk: {filename}')
-        size = sizes[matches[0]]
-        if compressed:
+        require(len(matches) == 1 and 0 < length <= 22_000_000, f'Invalid apartment chunk: {filename}')
+        if blocks:
+            with (site / matches[0]).open('rb') as mesh:
+                for offset, count, expected in blocks:
+                    stream = zlib.decompressobj()
+                    data = stream.decompress(mesh.read(count), expected + 1)
+                    require(stream.eof and not stream.unused_data and len(data) == expected and
+                            mesh.tell() == offset + count, f'Invalid block in {filename} at {offset}')
+                require(not mesh.read(1), f'Trailing data in {filename}')
+        else:
             with gzip.open(site / matches[0], 'rb') as mesh:
-                size = len(mesh.read(length + 1))
-        require(size == length, f'Invalid apartment chunk length: {filename}')
+                require(len(mesh.read(length + 1)) == length, f'Invalid apartment chunk length: {filename}')
         required.update(matches)
     movies = [p for p in sizes if p.endswith('.webm')]
     require(len(movies) == 1 and re.fullmatch(r'assets/flight-[\w-]{8}\.webm', movies[0], re.ASCII) and
@@ -79,6 +102,31 @@ def validate(site):
     require(sizes['share.jpg'] < 5_000_000, 'X preview exceeds 5 MB')
     print(f'{len(sizes)} files · {total:,} bytes · {TITLE}')
     return sum(1 for p in manifest['pieces'] if not p['shard'] and p['profile'] not in ('instrument', 'exterior'))
+
+
+def keep_cached_assets(site, previous):
+    # A tab can stay in the menu across a deploy and only then request its
+    # session, meshes and audio. Never replace the new entry point or a live URL.
+    # Pin the v0.5.3 asset tree alongside its source revision in pages.yml.
+    digest = hashlib.sha256()
+    missing = []
+    for source in sorted((previous / 'assets').iterdir()):
+        require(source.is_file() and not source.is_symlink(), 'Invalid previous asset')
+        with source.open('rb') as f:
+            data = hashlib.file_digest(f, 'sha256').digest()
+        digest.update(source.name.encode() + b'\0' + data)
+        dest = site / 'assets' / source.name
+        if not dest.exists():
+            missing.append((source, dest))
+            continue
+        with dest.open('rb') as f:
+            require(hashlib.file_digest(f, 'sha256').digest() == data, f'Asset URL reused: {source.name}')
+    require(digest.hexdigest() == 'cb91b92983677d3ab9953598f2f143a771d495e2ae1f910711b0ec400657e2cb',
+            'The previous build does not match the published assets')
+    for source, dest in missing:
+        shutil.copyfile(source, dest)
+    require(sum(p.stat().st_size for p in site.rglob('*') if p.is_file()) < MAX_BYTES, 'Site exceeds the 1 GB budget')
+    print(f'Preserved {len(missing)} asset URLs for previously loaded menus', flush=True)
 
 
 class PreviewServer(ThreadingHTTPServer):
@@ -421,9 +469,11 @@ def smoke(root, packed_parts, screenshot):
             server.shutdown()
 
 
-def check(screenshot=None):
+def check(screenshot=None, previous=None):
     site = Path(__file__).resolve().parents[1] / 'dist'
     packed_parts = validate(site)
+    if previous is not None:
+        keep_cached_assets(site, previous)
     # Expose only dist/ on loopback, at the same subpath as on GitHub Pages.
     with tempfile.TemporaryDirectory() as root:
         (Path(root) / SLUG).symlink_to(site, target_is_directory=True)
@@ -431,4 +481,6 @@ def check(screenshot=None):
 
 
 if __name__ == '__main__':
-    check()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--previous', type=Path, help='Add cached-menu dependencies to a fresh Pages build')
+    check(previous=parser.parse_args().previous)
