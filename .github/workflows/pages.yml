@@ -53,6 +53,14 @@ jobs:
         run: npm test
       - name: Build the static site
         run: npm run build
+      - name: Rebuild the last published menu's dependencies for cached tabs
+        run: |
+          previous="$RUNNER_TEMP/previous"
+          mkdir "$previous"
+          git archive 37fdde7beb3aa7df91ebfb44c0002f26b9acc620 | tar -x -C "$previous"
+          cp -R content "$previous/content"
+          ln -s "$GITHUB_WORKSPACE/node_modules" "$previous/node_modules"
+          npm --prefix "$previous" run build
       - name: Set up Chromium and Mesa
         run: |
           python3.12 -m venv .venv
@@ -65,7 +73,7 @@ jobs:
       - name: Verify the share card, assets and gameplay under the Pages path
         env:
           LIBGL_ALWAYS_SOFTWARE: '1'
-        run: xvfb-run -a -s '-screen 0 1600x1000x24' .venv/bin/python -u scripts/check.py
+        run: xvfb-run -a -s '-screen 0 1600x1000x24' .venv/bin/python -u scripts/check.py --previous "$RUNNER_TEMP/previous/dist"
       - name: Stage the exact files Chromium played
         if: github.repository == 'LinusKon/rage-room' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.publish
         uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0

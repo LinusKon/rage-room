@@ -57,7 +57,7 @@ export function plasterContact(part, hit, hits) {
   point[axis] = (sign > 0 ? max : min)[axis];
   const normal = new T.Vector3();
   normal[axis] = sign;
-  let index = hits.length,
+  let index = hit.ordinal ?? hits.length,
     distance = (layer === 'screed' ? 0.072 : 0.115) ** 2,
     anchor = point,
     lip = false;

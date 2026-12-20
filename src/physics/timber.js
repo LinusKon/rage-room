@@ -88,7 +88,7 @@ export function timberContact(p, hit, history) {
       zone = h.timber;
     }
   }
-  return zone ?? { origin: hit.localPoint.clone(), seed: hit.seed, index: history.length, floor };
+  return zone ?? { origin: hit.localPoint.clone(), seed: hit.seed, index: hit.ordinal ?? history.length, floor };
 }
 
 export function boardCuts(p, hit, box, scale, point) {

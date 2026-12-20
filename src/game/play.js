@@ -1,4 +1,5 @@
 import * as T from 'three';
+import { packRigidSurfaces } from './packed-geometry.js';
 import { createMarks } from '../materials/spuren.js';
 import { debris } from '../physics/debris.js';
 import { createUndo } from '../physics/undo.js';
@@ -101,7 +102,7 @@ export async function play(data, { qa, audio, pause }) {
     data.room.studio?.continuous ? 4000 : 30,
   );
   const contact = contactLighting(renderer, camera, width, height, data.room.studio?.continuous);
-  const marks = createMarks(W, H, atlas, recipe.parts, renderer.getContext()),
+  const marks = createMarks(W, H, atlas, recipe.parts, renderer),
     swing = createSwing(data.room.studio?.view, scene);
   const room = buildRoom({ ...data, scene, marks }),
     chips = await debris(scene, room.box, room.rear, room.optics, room.windows);
@@ -110,6 +111,7 @@ export async function play(data, { qa, audio, pause }) {
   const hand = new T.Vector3();
   const picker = createPicker(room, camera, regions);
   const equipment = !!data.room.studio?.continuous && !!data.room.studio.view;
+  if (equipment) packRigidSurfaces(room.parts);
   const walls = equipment ? room.parts.filter((p) => p?.role === 'wall') : [];
   const sight = equipment ? apartmentSight(room.parts, data.room.studio.model, room.scenery) : null;
   let tool = 'axe',
@@ -119,6 +121,10 @@ export async function play(data, { qa, audio, pause }) {
   const hits = [],
     history = createUndo(),
     stages = new Map();
+  // Physics needs the old event ordinal for its random seeds, not a list
+  // of spray samples. Only the QA build keeps per-trigger summaries.
+  let strokes = 0;
+  const summaries = qa ? [] : null;
   // Secondary impacts belong to the existing gesture. Replay the actual
   // contact decal and electronic fault, never the impulse or its sound.
   room.onImpact = (hit, now) => {
@@ -138,10 +144,12 @@ export async function play(data, { qa, audio, pause }) {
   if (equipment) chips.world.step();
   const empty = snapshot();
   function snapshot() {
-    return { physics: structure.snapshot(), cloth: drapes?.snapshot(), count: hits.length };
+    return { physics: structure.snapshot(), cloth: drapes?.snapshot(), count: hits.length, strokes };
   }
   function remember() {
-    history.push(snapshot());
+    const state = snapshot();
+    if (held && tool === 'spray') state.paint = marks.spray.begin();
+    history.push(state);
   }
   let dirty = true,
     clock = 0,
@@ -168,6 +176,7 @@ export async function play(data, { qa, audio, pause }) {
     // Render the closing valve and the last mist without waking the room.
     if (tool === 'spray') {
       sprayUntil = poseTime + 0.2;
+      marks.spray.finish();
       can.release(poseTime);
     }
     held = null;
@@ -186,21 +195,21 @@ export async function play(data, { qa, audio, pause }) {
   function restore(state) {
     stop();
     structure.restore(state.physics);
+    if (state === empty) marks.spray.clear();
+    else if (state.paint) marks.spray.undo(state.paint);
     room.clearMarks();
     stages.clear();
     hits.length = state.count;
-    for (const h of hits) {
-      if (h.paint) {
-        for (const sample of h.paint) marks.spray.raster(sample, walls);
-        continue;
-      }
+    strokes = state.strokes;
+    if (summaries) summaries.length = strokes;
+    marks.spray.replay(hits, (h) => {
       if (h.back) {
         room.mark(h.back);
         stages.set(h.back.key, h.back.stage);
       }
       if (h.kind !== 'unknown') room.mark(h);
       if (!h.rehit && !h.scoring && !h.landing) stages.set(h.key, h.stage);
-    }
+    });
     drapes?.restore(state.cloth);
     room.setLight(structure.lightLevel);
     powerCut = -1;
@@ -278,9 +287,12 @@ export async function play(data, { qa, audio, pause }) {
     // Weave and mortar have no rigid finish: only the completed cut counts.
     if (hit.scoring && !hit.cut) return;
     checkpoint();
+    // A seam's threads and the ragged edge of plaster also use the original
+    // contact index as a seed. Retain that ordinal, not the spray history.
+    hit.ordinal = hits.length + strokes;
+    hit.seed = seed(hit.x, hit.y, hit.ordinal);
     if (hit.scoring) {
       hit.stage = 1;
-      hit.seed = seed(hit.x, hit.y, hits.length);
       hit.electric = false;
       hit.variant = 0;
       hit.nx = -hit.inward.x;
@@ -299,7 +311,6 @@ export async function play(data, { qa, audio, pause }) {
       hit.plaster = plasterContact(target, hit, hits);
     if (target.plumbing && !target.loose) hit.plumbing = true;
     instrumentHit(target, hit);
-    hit.seed = seed(hit.x, hit.y, hits.length);
     if (hit.kind === 'wood') {
       hit.timber = timberContact(target, hit, hits);
       const size = target.shards?.[hit.shard]?.size ?? target.size;
@@ -396,16 +407,23 @@ export async function play(data, { qa, audio, pause }) {
       const sample = spraySample(hit, range, prev, exposure, can.selected);
       held.sample = sample;
       if (!sample) return;
-      held.stroke ??= { ...hit, tool, paint: [], effect: 'Fresh paint', broken: 0 };
-      const path = held.stroke.paint,
-        first = path.length;
+      held.stroke ??= { paint: [], order: hits.length };
+      const path = held.stroke.paint;
       deposit(sample, prev, held, exposure);
-      if (!first && path.length) {
+      if (!path.length) return;
+      if (!held.saved) {
         checkpoint();
-        hits.push(held.stroke);
+        if (summaries) {
+          const { id, role, bay, piece, kind, study } = hit;
+          summaries.push({ id, role, bay, piece, kind, study, tool, effect: 'Fresh paint', broken: 0,
+            order: hits.length + strokes, samples: 0 });
+        }
+        strokes++;
         update();
       }
-      for (let i = first; i < path.length; i++) marks.spray.raster(path[i], walls);
+      if (summaries) summaries.at(-1).samples += path.length;
+      for (const stamp of path) marks.spray.raster(stamp, walls, held.stroke.order);
+      path.length = 0;
       return;
     }
     audio.motor(tool, true);
@@ -550,6 +568,14 @@ export async function play(data, { qa, audio, pause }) {
     const packed = new Set();
     for (const part of room.parts) if (part?.nativePart != null) packed.add(part.nativePart);
     const packedParts = packed.size;
+    function events() {
+      const result = [];
+      let index = 0, paint = 0;
+      while (index < hits.length || paint < summaries.length) {
+        result.push(summaries[paint]?.order === result.length ? summaries[paint++] : hits[index++]);
+      }
+      return result;
+    }
     window.__rage = (u, v) =>
       u !== undefined
         ? picker.at(u, v, mode)
@@ -571,13 +597,15 @@ export async function play(data, { qa, audio, pause }) {
             undo: history.length,
             memory: {
               undoBytes: history.bytes,
+              paintUndoBytes: history.paintBytes,
+              paintCache: marks.stats(),
               paintBytes: marks.spray.bytes,
               paintLayers: marks.spray.layers,
               paintCapacity: marks.spray.ink.value.image.depth,
               recovering: pause.recovering,
               ...renderer.info.memory,
             },
-            hits: hits.map(
+            hits: events().map(
               ({
                 id,
                 role,
@@ -592,7 +620,7 @@ export async function play(data, { qa, audio, pause }) {
                 instrument,
                 tool,
                 pressure,
-                paint,
+                samples,
                 study,
               }) => ({
                 id,
@@ -608,7 +636,7 @@ export async function play(data, { qa, audio, pause }) {
                 instrument,
                 tool,
                 pressure,
-                samples: paint?.length,
+                samples,
                 study,
               }),
             ),
@@ -788,7 +816,7 @@ export async function play(data, { qa, audio, pause }) {
     if (restoring) {
       await studio.images.upload(renderer, signal, progress);
       signal.throwIfAborted();
-      marks.spray.restore();
+      marks.restore();
       still();
       progress();
       return finishDraw(renderer, signal);
@@ -854,8 +882,19 @@ export async function play(data, { qa, audio, pause }) {
       if (node.isInstancedMesh) node.dispose();
     });
   }
-  if (equipment) await watchGraphics(renderer, pause, drawApartment, releaseApartment);
-  else render(Infinity);
+  if (equipment) {
+    await watchGraphics(renderer, pause, drawApartment, releaseApartment);
+    // Apartment lighting installs its shadow hook on the first probe. Prepare
+    // paint before Three builds each subsequent pass, including the mirror
+    // and all six environment faces during WebGL recovery.
+    const shade = scene.onBeforeRender;
+    scene.onBeforeRender = (device, world, eye, target) => {
+      // The live mirror shares the player's working set. The recovery cube
+      // is rendered face by face before either view needs to be resident.
+      if (marks.sideDamage.value) marks.prepare(room.parts, camera, eye, target?.isWebGLCubeRenderTarget);
+      shade.call(scene, device, world, eye, target);
+    };
+  } else render(Infinity);
   el('#start').textContent = '';
   wake();
 }

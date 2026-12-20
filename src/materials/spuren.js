@@ -2,6 +2,8 @@ import * as T from 'three';
 import { createRng } from '../util/rng.js';
 import { seamRadius } from '../textiles/textiles.js';
 import { createSpray } from './spray.js';
+import { copyAtlas } from './paint-cache.js';
+import { buildGrid } from './strike-grid.js';
 import { isAcrylic, isAssembly, isCloth, isDown } from '../physics/joints.js';
 
 function paint(ctx, path, color, width = 0) {
@@ -371,7 +373,8 @@ function dent(ctx, rng, s) {
 }
 
 // Raster is calibrated to the rest pose. Keep stamps inside the struck material on the struck object.
-export function createMarks(w, h, evidence, parts, gl) {
+export function createMarks(w, h, evidence, parts, renderer) {
+  const gl = renderer.getContext();
   const atlas = document.createElement('canvas');
   atlas.width = w;
   atlas.height = h;
@@ -396,9 +399,42 @@ export function createMarks(w, h, evidence, parts, gl) {
   const baseLength = width * 3 * 4;
   let field = new Float32Array(baseLength),
     next = first;
-  const makeTexture = () =>
-    new T.DataTexture(field, width, field.length / (4 * width), T.RGBAFormat, T.FloatType);
+  let movedFirst, movedLast;
+  function makeTexture() {
+    const map = new T.DataTexture(field, width, field.length / (4 * width), T.RGBAFormat, T.FloatType);
+    map.onUpdate = () => {
+      if (map.source.dataReady) return; // Three already sent a full structural edit.
+      // Only the physical addresses changed. Exclude the headers, immutable
+      // bounds and spatial index; send one contiguous span while Three has
+      // the texture bound. WebGL2's source offset counts floats, not bytes.
+      const y = Math.floor(movedFirst / width);
+      const rows = Math.floor(movedLast / width) - y + 1;
+      const x = rows === 1 ? movedFirst % width : 0;
+      const w = rows === 1 ? movedLast - movedFirst + 1 : width;
+      gl.texSubImage2D(gl.TEXTURE_2D, 0, x, y, w, rows, gl.RGBA, gl.FLOAT, field, 4 * (y * width + x));
+      map.source.dataReady = true;
+    };
+    return map;
+  }
   const localHits = { value: makeTexture() };
+  function changeField() {
+    // A new strike, rewind, grid rebuild or context restore supersedes
+    // any pending address-only upload, including one on a culled pass.
+    localHits.value.source.dataReady = true;
+    localHits.value.needsUpdate = true;
+  }
+  let gridDirty = false, indexed = 0, gridTexels = 0;
+  function ensure(length) {
+    if (length <= field.length) return;
+    const larger = new Float32Array(Math.ceil(length / baseLength) * baseLength);
+    larger.set(field);
+    field = larger;
+    localHits.value.dispose();
+    localHits.value = makeTexture();
+  }
+  function invalidate(piece) {
+    if (field[piece * 4 + 2] >= 8) gridDirty = true;
+  }
   function bindPart(part, geometry) {
     if (
       part.kind !== 'screen' &&
@@ -449,7 +485,7 @@ export function createMarks(w, h, evidence, parts, gl) {
     }
     const box = geometry.boundingBox;
     field.set([nx, nz, front, back, left, right, box.min.y, box.max.y], (width + part.index * 2) * 4);
-    localHits.value.needsUpdate = true;
+    changeField();
   }
   function append(slot, lane) {
     const header = slot * 4,
@@ -491,7 +527,8 @@ export function createMarks(w, h, evidence, parts, gl) {
       ) {
         if (reach > field[i + 3]) {
           field[i + 3] = reach;
-          localHits.value.needsUpdate = true;
+          invalidate(piece);
+          changeField();
         }
         return;
       }
@@ -514,19 +551,17 @@ export function createMarks(w, h, evidence, parts, gl) {
         if (reach > field[i + 3]) {
           field[i + 3] = reach;
           field[i + 10] = stage;
-          localHits.value.needsUpdate = true;
+          invalidate(piece);
+          changeField();
         }
         return;
       }
     }
     const start = next * 4;
-    if (start + 12 > field.length) {
-      const larger = new Float32Array(field.length + baseLength);
-      larger.set(field);
-      field = larger;
-      localHits.value.dispose();
-      localHits.value = makeTexture();
-    }
+    ensure(start + 12);
+    // New strikes occupy the old grid tail. Neither of their list links
+    // may inherit a packed pointer from it.
+    field[start + 8] = field[start + 9] = 0;
     const level = Math.min(stage, seam ? 5 : 4);
     (seam?.origin ?? localPoint).toArray(field, start);
     const pane = kind === 'glass' && ['window', 'mirror', 'showerScreen', 'ovenPane'].includes(role);
@@ -550,13 +585,83 @@ export function createMarks(w, h, evidence, parts, gl) {
     append(piece, 0);
     append(slots + id, 1);
     next += 3;
-    sideDamage.value = localHits.value.needsUpdate = true;
+    if (indexed) gridDirty = true;
+    else invalidate(piece);
+    sideDamage.value = true;
+    changeField();
+    return next - 3;
   }
   const spray = createSpray(addSide, (x, y, layer, size, data) => {
     gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, 0, x, y, layer, size, size, 1, gl.RGBA, gl.UNSIGNED_BYTE, data);
+  }, {
+    copy: (from, to) => copyAtlas(renderer, from, to),
+    move(record, index) {
+      const address = record + 1, map = localHits.value;
+      field[address * 4 + 3] = index;
+      if (map.source.dataReady) {
+        if (renderer.properties.get(map).__version !== map.version) return; // Full upload pending.
+        movedFirst = movedLast = address;
+        map.source.dataReady = false;
+        map.needsUpdate = true;
+      } else {
+        movedFirst = Math.min(movedFirst, address);
+        movedLast = Math.max(movedLast, address);
+      }
+    },
+    invalidate,
   });
+  const main = new T.Frustum(), reflected = new T.Frustum(), clip = new T.Matrix4(), box = new T.Box3();
+  const seen = new Uint32Array(slots), inView = new Uint8Array(slots);
+  let pass = 0, owners, secondary;
+  function visible(binding) {
+    for (const { piece } of binding.refs) {
+      if (seen[piece] !== pass) {
+        seen[piece] = pass;
+        const p = owners[piece], mesh = p.mesh;
+        // A drill ejects a painted core without adding it to p.shards.
+        // Like other fragments it can draw far beyond the owner's bounds.
+        // Cloth refits its own bounds before each pass.
+        let live = p.shards || p.bored || p.loose || p.moved || p.free || p.study === 'citrus' ||
+          mesh.geometry.attributes.compression || !mesh.matrixWorld.equals(p.fit);
+        if (!live && (secondary || (mesh.userData.batch ?? mesh).visible)) {
+          if (p.weave) box.copy(mesh.geometry.boundingBox).applyMatrix4(mesh.matrixWorld);
+          else box.copy(p.box);
+          box.expandByScalar(0.04);
+          live = main.intersectsBox(box) || (secondary && reflected.intersectsBox(box));
+        }
+        inView[piece] = live ? 1 : 0;
+      }
+      if (inView[piece]) return true;
+    }
+    return false;
+  }
+  function prepare(parts, camera, eye, probe) {
+    owners = parts;
+    pass++;
+    if (probe) camera = eye;
+    secondary = camera !== eye;
+    main.setFromProjectionMatrix(clip.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
+    if (secondary) reflected.setFromProjectionMatrix(clip.multiplyMatrices(eye.projectionMatrix, eye.matrixWorldInverse));
+    spray.prepare(visible, probe);
+    if (!gridDirty) return;
+    const grid = buildGrid(field, slots, next, spray.boxes(field));
+    indexed = grid.count;
+    gridTexels = grid.data.length / 4;
+    ensure(4 * next + grid.data.length);
+    field.set(grid.data, 4 * next);
+    changeField();
+    gridDirty = false;
+  }
+  function restore() {
+    changeField();
+    spray.restore();
+  }
+  function stats() {
+    return { ...spray.stats(), indexed, gridTexels, records: (next - first) / 3, strikeBytes: field.byteLength };
+  }
   function clear() {
-    spray.clear();
+    gridDirty = false;
+    indexed = gridTexels = 0;
     dst.clearRect(0, 0, w, h);
     texture.needsUpdate = true;
     if (sideDamage.value) {
@@ -571,7 +676,7 @@ export function createMarks(w, h, evidence, parts, gl) {
         field.fill(0, 0, width * 4);
         field.fill(0, first * 4, next * 4);
       }
-      localHits.value.needsUpdate = true;
+      changeField();
       next = first;
       sideDamage.value = false;
     }
@@ -644,5 +749,5 @@ export function createMarks(w, h, evidence, parts, gl) {
     dst.drawImage(stamp, 0, 0, width, height, x0, y0, width, height);
     texture.needsUpdate = true;
   }
-  return { texture, localHits, sideDamage, bindPart, add, clear, spray };
+  return { texture, localHits, sideDamage, bindPart, add, clear, spray, prepare, restore, stats };
 }

@@ -23,9 +23,10 @@ function surface(attach = () => {}) {
   const paint = createSpray(attach, (x, y, layer, size, data) => {
     const { width, height, depth } = map.image;
     assert.ok(x + size <= width && y + size <= height && layer < depth);
-    pages[((layer * height + y) * width) / (size * size) + x / size] = data;
+    pages[((layer * height + y) * width) / (size * size) + x / size] = data.slice();
   });
   function flush() {
+    paint.prepare();
     if (map !== paint.ink.value) {
       map = paint.ink.value;
       pages.length = 0;
@@ -173,6 +174,7 @@ test('a painted face survives a split and rewind without copying the coat to the
   assert.ok(flush()[0].some((v, i) => v > initial[i]));
   paint.raster(spraySample({ ...hit, shard: 2, cutFace: true }, 1), []);
   paint.raster(spraySample({ ...hit, piece: 12 }, 1), []);
+  flush();
   assert.deepEqual(
     refs.map((r) => [r.piece, r.axis, r.index]),
     [

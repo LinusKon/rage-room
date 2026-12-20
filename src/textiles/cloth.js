@@ -52,8 +52,7 @@ export function quilt(nodes, cols, rows, w, rest, uv) {
     u[i] = x - ix;
     v[i] = y - iy;
   }
-  function deform(supports) {
-    for (let i = 0; i < nodes.length; i++) nodes[i].p.toArray(points, 3 * i);
+  function deform() {
     api.skin(
       xyz.byteOffset,
       n,
@@ -66,6 +65,11 @@ export function quilt(nodes, cols, rows, w, rest, uv) {
       poses.byteOffset,
       line.byteOffset,
     );
+  }
+  // Panel pressure moves both skins even when the knots themselves sleep.
+  // Sweep from the live mid-surface after all offsets, including knit-on-down.
+  function fit(supports) {
+    for (let i = 0; i < nodes.length; i++) nodes[i].p.toArray(points, 3 * i);
     for (const support of supports)
       if (!support.loose) {
         storeBox(box, 0, support.box);
@@ -101,7 +105,7 @@ export function quilt(nodes, cols, rows, w, rest, uv) {
     bounds.min.fromArray(box);
     bounds.max.fromArray(box, 3);
   }
-  return { xyz, normals, poses, deform, shade };
+  return { xyz, normals, poses, deform, fit, shade };
 }
 
 // One contiguous knot array per room. Only awake or neighbouring sheets

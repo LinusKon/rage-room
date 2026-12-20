@@ -1,4 +1,5 @@
 import { paintLookup } from './spray-pages.js';
+import { gridShader, gridLoop } from './strike-grid.js';
 
 // IDs are from the world's own palette. The photo and the meshes share one footprint in source pixels.
 export function surfaceShader(colors) {
@@ -561,6 +562,7 @@ vec4 strikeTexel(int address){
   int width=textureSize(localHits,0).x;
   return texelFetch(localHits,ivec2(address%width,address/width),0);
 }
+${gridShader}
 // Cylindrical latewood bands meet longitudinal splits on the same model-space contour.
 void splinterFace(vec3 v,float end,float detail,float fine,inout vec3 albedo,inout float height){
   vec2 yz=v.yz-vec2(.19,.09)+.005*vec2(sin(v.x*15.),cos(v.x*11.));
@@ -771,12 +773,8 @@ vec3 sideScars(vec3 c,int slot,float code,inout float relief,inout float wear,in
     faceDir*=inversesqrt(max(dot(faceDir,faceDir),1.e-24));
   #endif
   vec4 header=strikeTexel(slot);
-  int next=int(header.x);
-  for(int remaining=int(header.z);remaining>0;remaining--){
-    int record=next;
-    vec4 mark=strikeTexel(record);
-    vec4 links=strikeTexel(record+2);
-    next=int(links[slot/(textureSize(localHits,0).x/2)]);
+  if(header.z==0.)return c;
+${gridLoop}
     vec3 delta=restPoint-mark.xyz;
     if(dot(delta,delta)>mark.w*mark.w)continue;
     vec4 plane=strikeTexel(record+1);
@@ -786,6 +784,7 @@ vec3 sideScars(vec3 c,int slot,float code,inout float relief,inout float wear,in
     float k=plane.w,stage=links.z,axis=links.w;
     #ifdef APARTMENT
     if(axis==4.||axis==7.||axis==8.){
+      if(k<0.)continue;
       bool wall=axis==4.;
       float depth=abs(dot(delta,n));
       if(wall?depth>.0018:depth>.024)continue;
