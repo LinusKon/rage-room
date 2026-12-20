@@ -236,8 +236,11 @@ body.in-game {
   box-shadow: 0 2px 8px #0003;
   pointer-events: none;
 }
+.game[data-state='loading'] #pause {
+  display: grid;
+}
 @media (any-pointer: coarse), (hover: none) {
-  .game:is([data-state='running'], [data-state='loading']) #pause,
+  .game[data-state='running'] #pause,
   .game[data-state='running'] #move-pad {
     display: grid;
   }
@@ -325,7 +328,7 @@ body.in-game {
 #sound[aria-pressed='false'] {
   color: #fffa;
 }
-.game:not([data-loaded]) :is(#undo, #clear),
+.game:not([data-loaded]) :is(#pause-fullscreen, #undo, #clear, .pause-keys),
 .game[data-state='failed'] :is(#resume, #pause-fullscreen, #undo, #clear) {
   display: none;
 }
@@ -574,13 +577,17 @@ body:has(dialog[open]) {
   width: 42px;
   height: 42px;
 }
-#help {
+#help,
+#graphics-error {
   width: min(100% - 32px, 570px);
   font-size: 16px;
   line-height: 1.5;
 }
 #help p {
   color: var(--dim);
+}
+#graphics-error p {
+  color: #f1f1eb;
 }
 .keys {
   display: grid;
@@ -786,6 +793,30 @@ body:has(dialog[open]) {
 }
 .apartment #quick-play:active {
   transform: none;
+}
+/* Software compositors can spend seconds blurring even a single poster.
+   Keep the original artwork and masked lettering, with tinted controls. */
+.apartment.poster-only h1,
+.apartment.poster-only #quick-play svg {
+  filter: none;
+}
+.apartment.poster-only h1:before,
+.apartment.poster-only #quick-play,
+.apartment.poster-only .round,
+.apartment.poster-only dialog,
+.apartment.poster-only dialog::backdrop {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+.apartment.poster-only .top .round,
+.apartment.poster-only #quick-play {
+  background-color: #100c1a8c;
+}
+.apartment.poster-only dialog {
+  background-color: #191717f7;
+}
+.apartment.poster-only dialog::backdrop {
+  background-color: #120f0c99;
 }
 .apartment.breaking .title-block > :is(h1, button) {
   opacity: 0;

@@ -257,13 +257,17 @@ function shapeBlade(g, part) {
   g.computeVertexNormals();
 }
 
-export async function loadApartment(colors) {
-  const { pieces: source, lower, upper, eye, look, fov, studies, compression } = await roomAsset(
-    url('flat.json'), (response) => response.json(),
-  );
+export async function loadApartment(colors, startup) {
+  const manifest = await roomAsset(url('flat.json'), (response) => response.text(), null, startup);
+  // A transfer can finish while suspended. Don't parse the manifest or start
+  // preparing pieces until we have the foreground again.
+  await startup.checkpoint();
+  const { pieces: source, lower, upper, eye, look, fov, studies, compression } = JSON.parse(manifest);
+  await startup.checkpoint();
   const textures = new Map(),
     normals = new Set(),
     files = new Set(),
+    objects = new Map(),
     scenery = [];
   const workwear = new URL('../../content/apartment/workwear.webp', import.meta.url).href;
   const patina = new URL('../../content/apartment/patina.webp', import.meta.url).href;
@@ -275,6 +279,8 @@ export async function loadApartment(colors) {
   for (const p of source) {
     files.add(p.file);
     if (p.shard) continue;
+    if (p.profile !== 'exterior' && p.profile !== 'instrument' && !objects.has(p.object))
+      objects.set(p.object, objects.size + 1);
     if (p.role === 'arm' && /_(Leather|Suede|Sweatshirt|Rib)$/.test(p.name)) {
       p.texture = workwear;
       p.relief = null;
@@ -289,6 +295,7 @@ export async function loadApartment(colors) {
   }
   // The arm and tools use their own shader family, not the room's materials.
   for (const p of source) if (!p.shard && p.profile === 'instrument') normals.delete(p.relief);
+  await startup.checkpoint();
   const images = apartmentImages(textures, (name) =>
     name === workwear || name === patina || name === relief || name === grain ? name : url(name),
     normals,
@@ -297,7 +304,7 @@ export async function loadApartment(colors) {
   const total = textures.size + files.size;
   let received = 0;
   async function download(href, consume) {
-    const result = await roomAsset(href, consume, batch.signal);
+    const result = await roomAsset(href, consume, batch.signal, startup);
     loadingStep(`Loading room · ${++received} / ${total}`);
     return result;
   }
@@ -310,27 +317,26 @@ export async function loadApartment(colors) {
   let groups;
   try {
     [groups] = await Promise.all([
-      readPackedGeometry(source, readMesh, (p) => p.profile === 'exterior' && Object.hasOwn(radiance, p.role)),
+      readPackedGeometry(
+        source, readMesh, (p) => p.profile === 'exterior' && Object.hasOwn(radiance, p.role), startup, batch.signal,
+      ),
       images.fetch(download),
     ]);
   } catch (error) {
     batch.abort();
     throw error;
   }
+  await startup.checkpoint();
   loadingStep('Setting up furniture…');
   const model = new T.Group(),
     pieces = new Map(),
     fragments = cutCache(),
     finishes = new Map();
-  const objects = new Map(),
-    regions = [],
+  const regions = [],
     parts = [],
     view = [],
     fruit = new Map();
   let mirror;
-  for (const p of source)
-    if (!p.shard && p.profile !== 'exterior' && p.profile !== 'instrument' && !objects.has(p.object))
-      objects.set(p.object, objects.size + 1);
   const key = (id) => 'src-' + String(id).padStart(2, '0');
   const layout = {
     box: [lower[1] / 100, upper[1] / 100, -upper[0] / 100, -lower[0] / 100, upper[2] / 100],
@@ -341,8 +347,10 @@ export async function loadApartment(colors) {
       .toArray(),
     placed: {},
   };
+  let assembled = 0;
   for (const p of source) {
     if (p.shard) continue;
+    if (assembled++ % 8 === 0) await startup.checkpoint();
     const g = p.geometry,
       map = textures.get(p.texture) ?? null,
       color = new T.Color(...p.color);
@@ -592,13 +600,19 @@ export async function loadApartment(colors) {
     if (!material.defines.FIRED_GLAZE && !material.defines.PLANTER && !material.defines.OPEN_CRUMB) continue;
     const { role } = parts[index - 1],
       smooth = turned.has(role) || !!material.defines.PLANTER;
-    if (smooth) turnPorcelain(geometry, role === 'vase');
+    if (smooth) {
+      await startup.checkpoint();
+      turnPorcelain(geometry, role === 'vase');
+    }
     const group = groups.get(parts[index - 1].nativePart);
     if (group) group.finish = (cuts) => exposeCuts(geometry, cuts, smooth);
   }
+  await startup.checkpoint();
   addOvenLining(parts, pieces, fragments);
+  await startup.checkpoint();
   dressBedside(parts, pieces, fragments, regions, layout.placed, key);
   fragments.clear();
+  await startup.checkpoint();
   const light = apartmentLight(model, layout.box);
   for (const { material } of scenery) {
     material.onBeforeCompile = light.shade;

@@ -12,8 +12,7 @@ async function loadIntro(signal, context) {
   return context.decodeAudioData(await response.arrayBuffer());
 }
 
-// The game gets the click (sound and pointer lock) immediately. Keep only
-// the glass and the last frame above it until the fragments have cleared.
+// Keep the last frame behind the fragments while the menu hands off to the room.
 export function createFoyer(lobby) {
   const video = lobby.querySelector('video'),
     still = lobby.querySelector('#stage img');
@@ -23,27 +22,40 @@ export function createFoyer(lobby) {
   still.src = poster;
   title.querySelector('img').src = masthead;
   title.style.setProperty('--letters', `url("${masthead}")`);
-  const glass = createMenuGlass(button, video, still);
   const events = new AbortController(),
     options = { signal: events.signal };
+  let glass, lastQuality, overloaded = false;
+  const moving = () => !document.hidden && !reduced.matches && !overloaded && glass?.animated;
   function motion() {
-    if (reduced.matches || document.hidden) {
-      video.pause();
+    if (!document.hidden) glass ??= createMenuGlass(button, video, still);
+    lobby.classList.toggle('poster-only', !glass?.animated);
+    if (!moving()) {
+      lastQuality = null;
       video.hidden = true;
+      video.pause();
       return;
     }
     if (!video.src) video.src = flight;
     video.play().catch(() => {
-      video.hidden = true;
+      if (video.paused) video.hidden = true;
     });
   }
-  video.addEventListener(
-    'playing',
-    () => {
-      video.hidden = false;
-    },
-    options,
-  );
+  video.addEventListener('playing', () => {
+    video.hidden = !moving();
+  }, options);
+  // A decoder can fall behind even with hardware WebGL. Use the original
+  // still if most frames are discarded, not just for a single missed frame.
+  video.addEventListener('timeupdate', () => {
+    if (!glass?.animated) return motion();
+    if (!moving() || !video.getVideoPlaybackQuality) return;
+    const quality = video.getVideoPlaybackQuality();
+    lastQuality ??= quality;
+    const frames = quality.totalVideoFrames - lastQuality.totalVideoFrames;
+    if (frames < 60) return;
+    overloaded = quality.droppedVideoFrames - lastQuality.droppedVideoFrames > frames / 2;
+    lastQuality = quality;
+    if (overloaded) motion();
+  }, options);
   reduced.addEventListener('change', motion, options);
   document.addEventListener('visibilitychange', motion, options);
   motion();
@@ -61,12 +73,12 @@ export function createFoyer(lobby) {
     step.setAttribute('aria-live', 'off');
     step.textContent = 'Opening room…';
     loading.replaceChildren(loadingMug(reduced.matches), line, step);
-    if (!reduced.matches) {
+    if (!reduced.matches && glass) {
       audio.entry();
       lobby.classList.add('breaking');
       await glass.shatter(event);
     }
-    glass.dispose();
+    glass?.dispose();
     lobby.hidden = true;
     // Removing a paused video alone can keep its decoder and last frames alive.
     video.removeAttribute('src');

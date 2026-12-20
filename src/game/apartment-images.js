@@ -66,15 +66,16 @@ export function apartmentImages(textures, url, normals = new Set()) {
   // Keep the original compressed bytes. Context recovery must also work offline,
   // after the browser has evicted the response or the site has been updated.
   function load(download) {
-    return visit(entries, 12, async (entry) => {
+    // Keep room for the mesh stream and avoid a burst of completed blobs
+    // when a background tab returns or the cache is already warm.
+    return visit(entries, 4, async (entry) => {
       entry.blob = await download(entry.href, (response) => response.blob());
     });
   }
-  function upload(renderer, signal, progress) {
-    // copyTo reuses one packed buffer per decoder instead of allocating an
-    // ImageData and a canvas per image. Only the read can overlap; the two
-    // GPU uploads below are synchronous and share their staging buffers.
-    let count = 0, xy, z;
+  function upload(renderer, signal, progress, startup) {
+    // Each decoder reuses its own staging planes. Packing can yield halfway
+    // through an image without the other decoder overwriting those pixels.
+    let count = 0;
     async function split(bitmap, map, blue, scratch) {
       const { width, height } = bitmap, n = width * height;
       if (!scratch.bytes || scratch.bytes.length < 4 * n) scratch.bytes = new Uint8Array(4 * n);
@@ -87,26 +88,35 @@ export function apartmentImages(textures, url, normals = new Set()) {
       } finally {
         frame.close();
       }
+      if (startup) await startup.checkpoint(signal);
       signal.throwIfAborted();
-      if (!z || z.length < n) {
-        xy = new Uint8Array(2 * n);
-        z = new Uint8Array(n);
+      if (!scratch.z || scratch.z.length < n) {
+        scratch.xy = new Uint8Array(2 * n);
+        scratch.z = new Uint8Array(n);
       }
+      const { xy, z } = scratch;
       const red = bgr ? 2 : 0, depth = 2 - red;
-      for (let i = 0; i < n; i++) {
-        xy[2 * i] = bytes[4 * i + red];
-        xy[2 * i + 1] = bytes[4 * i + 1];
-        z[i] = bytes[4 * i + depth];
+      for (let i = 0; i < n;) {
+        const end = Math.min(n, i + 256 * 1024);
+        for (; i < end; i++) {
+          xy[2 * i] = bytes[4 * i + red];
+          xy[2 * i + 1] = bytes[4 * i + 1];
+          z[i] = bytes[4 * i + depth];
+        }
+        if (startup) await startup.checkpoint(signal);
       }
       put(renderer, map, { width, height, data: xy });
+      if (startup) await startup.checkpoint(signal);
       put(renderer, blue, { width, height, data: z });
     }
-    return visit(entries, 3, async ({ map, blob }, scratch) => {
+    return visit(entries, 2, async ({ map, blob }, scratch) => {
+      if (startup) await startup.checkpoint(signal);
       signal.throwIfAborted();
       // Same unpack flags as the original WebGL upload, including the data
       // channels in the relief maps. ImageBitmap ignores WebGL's pixelStorei.
       const bitmap = await createImageBitmap(blob, { premultiplyAlpha: 'none', colorSpaceConversion: 'none' });
       try {
+        if (startup) await startup.checkpoint(signal);
         signal.throwIfAborted();
         const blue = depth.get(map);
         if (blue) await split(bitmap, map, blue, scratch);
@@ -127,13 +137,20 @@ export function apartmentImages(textures, url, normals = new Set()) {
   return { fetch: load, upload, release, bindNormal };
 }
 
+function poll(signal, startup) {
+  return startup ? startup.checkpoint(signal, 8) : new Promise((resolve) => setTimeout(resolve, 8));
+}
+
 // Don't synchronously query every uniform while the driver is still linking.
 // Yield between batches even on drivers without parallel shader compilation.
-export async function linkPrograms(renderer, signal, progress) {
+export async function linkPrograms(renderer, signal, progress, startup, first = 0) {
+  const { programs } = renderer.info;
   let start = performance.now();
-  for (const program of renderer.info.programs) {
-    while (!program.isReady() || performance.now() - start > 16) {
-      await new Promise((resolve) => setTimeout(resolve, 8));
+  for (let i = first; i < programs.length; i++) {
+    if (startup) await startup.checkpoint(signal);
+    const program = programs[i];
+    while (!program.isReady() || (!startup && performance.now() - start > 16)) {
+      await poll(signal, startup);
       signal.throwIfAborted();
       start = performance.now();
     }
@@ -144,7 +161,8 @@ export async function linkPrograms(renderer, signal, progress) {
 
 // The warm-up pixel is never displayed. A fence is enough; no CPU readback
 // or outstanding pixel buffer is needed across a context loss.
-export async function finishDraw(renderer, signal) {
+export async function finishDraw(renderer, signal, startup) {
+  if (startup) await startup.checkpoint(signal);
   const gl = renderer.getContext();
   const fence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
   if (!fence) throw new Error('Could not sync graphics');
@@ -154,7 +172,7 @@ export async function finishDraw(renderer, signal) {
       const status = gl.clientWaitSync(fence, 0, 0);
       if (status === gl.WAIT_FAILED) throw new Error('Graphics sync failed');
       if (status !== gl.TIMEOUT_EXPIRED) return;
-      await new Promise((resolve) => setTimeout(resolve, 8));
+      await poll(signal, startup);
       signal.throwIfAborted();
     }
   } finally {
@@ -164,17 +182,21 @@ export async function finishDraw(renderer, signal) {
 
 // A second loss can interrupt the first recovery. Only the current context
 // may publish a frame or unlock the pause menu. Exit remains available.
-export function watchGraphics(renderer, pause, draw, release) {
+export function watchGraphics(renderer, pause, draw, release, startup) {
   const canvas = renderer.domElement;
   let controller, deadline, ready = false;
   return new Promise((resolve, reject) => {
+    function exit() {
+      fail(startup.signal.reason);
+    }
     function fail(error) {
+      startup?.signal.removeEventListener('abort', exit);
       deadline?.stop();
       controller?.abort();
       canvas.removeEventListener('webglcontextlost', lost);
       canvas.removeEventListener('webglcontextrestored', rebuild);
       if (!ready) reject(error);
-      else pause?.fail('Could not restore the graphics. Exit to reload the room.');
+      else if (!startup?.signal.aborted) pause?.fail('Could not restore the graphics. Exit to reload the room.');
     }
     function lost(event) {
       event?.preventDefault();
@@ -187,17 +209,21 @@ export function watchGraphics(renderer, pause, draw, release) {
       release();
       renderer.properties.dispose();
       // Browsers can decline to restore a lost context altogether.
-      deadline = idleTimer(30_000, () => fail(new Error('Graphics did not recover')));
+      deadline = idleTimer(30_000, () => fail(new Error('Graphics did not recover')), startup);
     }
     async function rebuild() {
       deadline?.stop();
-      deadline = idleTimer(120_000, () => fail(new Error('Graphics setup timed out')));
+      controller?.abort();
+      deadline = idleTimer(120_000, () => fail(new Error('Graphics setup timed out')), startup);
       controller = new AbortController();
       const { signal } = controller;
       try {
         // Only completed work counts. Polling a stuck shader or fence must
         // still time out. Each draw keeps its own context's timer.
+        if (startup) await startup.checkpoint(signal);
+        if (signal.aborted) return;
         await draw(signal, ready, deadline.touch);
+        if (startup) await startup.checkpoint(signal);
         if (signal.aborted || renderer.getContext().isContextLost()) return;
         deadline.stop();
         ready = true;
@@ -207,6 +233,8 @@ export function watchGraphics(renderer, pause, draw, release) {
         if (!signal.aborted && !renderer.getContext().isContextLost()) fail(error);
       }
     }
+    if (startup?.signal.aborted) return exit();
+    startup?.signal.addEventListener('abort', exit);
     canvas.addEventListener('webglcontextlost', lost);
     canvas.addEventListener('webglcontextrestored', rebuild);
     // WebGL was created before the asynchronous physics initialisation.

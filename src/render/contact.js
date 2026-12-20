@@ -297,5 +297,22 @@ export function contactLighting(renderer, camera, width, height, apartment = fal
     renderer.render(triangle, camera);
     resolve();
   }
-  return { frame, finish, resolve };
+  function compile() {
+    // Bright and gather both write linear render targets. The final pass
+    // must be linked for the canvas output colour space instead.
+    renderer.setRenderTarget(frame);
+    try {
+      if (bright) {
+        triangle.material = bright;
+        renderer.compile(triangle, camera);
+      }
+      triangle.material = gather;
+      renderer.compile(triangle, camera);
+    } finally {
+      renderer.setRenderTarget(null);
+    }
+    triangle.material = combine;
+    renderer.compile(triangle, camera);
+  }
+  return { frame, finish, resolve, compile };
 }

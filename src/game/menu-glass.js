@@ -1,3 +1,5 @@
+import { graphicsContext } from './graphics.js';
+
 // Each lens has its own local coordinates (CSS pixels, +y down). They share
 // a plate, a clock and a canvas, including when the pieces cross in flight.
 const vertex = `#version 300 es
@@ -268,10 +270,10 @@ function splitCSS(block, button) {
 
 export function createMenuGlass(button, video, poster) {
   const canvas = document.createElement('canvas');
-  const gl = canvas.getContext('webgl2', { antialias: true, depth: false });
+  const gl = graphicsContext(canvas, { depth: false });
   const block = button.parentElement,
     letters = block.querySelector('h1 img');
-  const fallback = { shatter: () => splitCSS(block, button), dispose() {} };
+  const fallback = { animated: false, shatter: () => splitCSS(block, button), dispose() {} };
   if (!gl) return fallback;
   const program = gl.createProgram();
   for (const [type, source] of [
@@ -387,10 +389,10 @@ export function createMenuGlass(button, video, poster) {
 
   function update() {
     const now = performance.now();
-    if (disposed || hit || !field || now - last < 1000 / 30) return;
+    if (disposed || document.hidden || hit || !field || now - last < 1000 / 30) return;
     // WebP headers expose dimensions before the one-shot texture upload is safe.
     if (!ready && (!letters.complete || !letters.naturalWidth)) return;
-    const live = video.readyState >= 2 && video.videoWidth > 0;
+    const live = !video.hidden && video.readyState >= 2 && video.videoWidth > 0;
     if (!live && !poster.complete) return;
     const sw = live ? video.videoWidth : poster.naturalWidth,
       sh = live ? video.videoHeight : poster.naturalHeight;
@@ -498,10 +500,12 @@ export function createMenuGlass(button, video, poster) {
   window.addEventListener('resize', resize, options);
   poster.addEventListener('load', update, options);
   letters.addEventListener('load', update, options);
-  video.addEventListener('loadeddata', update, options);
+  video.addEventListener('playing', update, options);
+  video.addEventListener('pause', resize, options);
+  document.addEventListener('visibilitychange', resize, options);
   canvas.addEventListener('webglcontextlost', dispose, options);
   if (video.requestVideoFrameCallback) movie = video.requestVideoFrameCallback(movieFrame);
   else video.addEventListener('timeupdate', update, options);
   observer.observe(block);
-  return { shatter, dispose };
+  return { get animated() { return !disposed; }, shatter, dispose };
 }

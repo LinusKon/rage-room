@@ -2,8 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { setImmediate as flush } from 'node:timers/promises';
 import { getEventListeners } from 'node:events';
-import { readyWithin, roomAsset } from '../src/game/apartment-load.js';
+import { createStartup, readyWithin, roomAsset } from '../src/game/apartment-load.js';
 import { apartmentImages, linkPrograms, watchGraphics } from '../src/game/apartment-images.js';
+import { readPackedGeometry } from '../src/game/packed-geometry.js';
 
 function clock(t) {
   const page = new EventTarget();
@@ -25,6 +26,256 @@ function clock(t) {
 }
 
 const text = (response) => response.text();
+
+function launchClock(t) {
+  const advance = clock(t);
+  const listeners = new Set();
+  const pause = {
+    state: 'loading',
+    recovering: false,
+    listen(fn) {
+      listeners.add(fn);
+      return () => listeners.delete(fn);
+    },
+    set(state) {
+      this.state = state;
+      for (const fn of listeners) fn(state);
+    },
+    recover(active) {
+      this.recovering = active;
+      this.set('paused');
+    },
+    fail: assert.fail,
+  };
+  t.after(() => assert.equal(listeners.size, 0));
+  return { advance, pause, startup: createStartup(pause) };
+}
+
+test('a stalled import gets a real deadline on resume; exit also interrupts unresolved imports', async (t) => {
+  const { advance, pause, startup } = launchClock(t);
+  const pending = new Promise(() => {});
+  const stalled = readyWithin(pending, startup);
+  pause.set('paused');
+  advance(240_000);
+  await flush();
+  pause.set('loading');
+  advance(120_001);
+  await assert.rejects(stalled, /timed out/);
+
+  pause.set('paused');
+  const waiting = readyWithin(pending, startup);
+  const loaded = readyWithin(Promise.resolve('module'), startup);
+  await flush();
+  startup.abort();
+  await assert.rejects(waiting, { name: 'AbortError' });
+  await assert.rejects(loaded, { name: 'AbortError' });
+});
+
+test('an interrupted GET retries only when both visible and resumed', async (t) => {
+  const { advance, pause, startup } = launchClock(t);
+  const requests = [];
+  t.mock.method(globalThis, 'fetch', async (_, { cache }) => {
+    requests.push(cache);
+    if (cache === 'reload') return new Response('finished');
+    pause.set('paused');
+    throw new TypeError('connection interrupted');
+  });
+  const result = roomAsset('boards', text, null, startup);
+  await flush();
+  assert.deepEqual(requests, ['default']);
+  advance(180_000, true);
+  pause.set('loading');
+  await flush();
+  assert.deepEqual(requests, ['default']);
+  advance(0, false);
+  assert.equal(await result, 'finished');
+  assert.deepEqual(requests, ['default', 'reload']);
+});
+
+test('pause preserves an open response; exit cancels it and queued work without retry', async (t) => {
+  const { advance, pause, startup } = launchClock(t);
+  const requests = [];
+  t.mock.method(globalThis, 'fetch', async (_, { signal }) => {
+    requests.push(signal);
+    return new Response(new ReadableStream({
+      start(controller) {
+        signal.addEventListener('abort', () => controller.error(signal.reason));
+      },
+    }));
+  });
+  const active = roomAsset('wall', text, null, startup);
+  await flush();
+  pause.set('paused');
+  const queued = roomAsset('floor', text, null, startup);
+  advance(180_000);
+  await flush();
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].aborted, false);
+  startup.abort();
+  await Promise.all([
+    assert.rejects(active, { name: 'AbortError' }),
+    assert.rejects(queued, { name: 'AbortError' }),
+  ]);
+  assert.equal(requests[0].aborted, true);
+  assert.equal(requests.length, 1);
+});
+
+test('a pause mid-stream withholds further mesh bytes without a second download', async (t) => {
+  const { advance, pause, startup } = launchClock(t);
+  let bytes;
+  const transfer = t.mock.method(globalThis, 'fetch', async () => new Response(new ReadableStream({
+    start(controller) { bytes = controller; },
+  })));
+  const values = [];
+  const pending = roomAsset('mesh', async (response) => {
+    for await (const part of response.body) values.push(...part);
+  }, null, startup);
+  await flush();
+  bytes.enqueue(Uint8Array.of(1));
+  await flush();
+  pause.set('paused');
+  bytes.enqueue(Uint8Array.of(2));
+  bytes.close();
+  advance(180_000);
+  await flush();
+  assert.deepEqual(values, [1]);
+  pause.set('loading');
+  await pending;
+  assert.deepEqual(values, [1, 2]);
+  assert.equal(transfer.mock.callCount(), 1);
+});
+
+test('a pause arriving during a time-slice yield prevents the next request', async (t) => {
+  const { advance, pause, startup } = launchClock(t);
+  const transfer = t.mock.method(globalThis, 'fetch', async () => new Response('complete'));
+  advance(20);
+  const request = roomAsset('tile', text, null, startup);
+  await flush();
+  assert.equal(transfer.mock.callCount(), 0);
+  pause.set('paused');
+  advance(100);
+  await flush();
+  assert.equal(transfer.mock.callCount(), 0);
+  pause.set('loading');
+  assert.equal(await request, 'complete');
+});
+
+test('a mesh arriving during pause stays packed and its batch can be cancelled independently', async (t) => {
+  const { pause, startup } = launchClock(t);
+  const batch = new AbortController();
+  const piece = { file: 'wall', vertices: 1, indices: 0, offset: 0 };
+  const result = readPackedGeometry([piece], () => {
+    pause.set('paused');
+    return new ArrayBuffer(32);
+  }, null, startup, batch.signal);
+  await flush();
+  batch.abort();
+  await assert.rejects(result, { name: 'AbortError' });
+  assert.equal(piece.geometry, undefined);
+  assert.equal(startup.signal.aborted, false);
+});
+
+test('graphics recovery runs through pause, but waits for visibility even on a second loss', async (t) => {
+  const { advance, pause, startup } = launchClock(t);
+  const canvas = new EventTarget();
+  const renderer = {
+    domElement: canvas, getContext: () => ({ isContextLost: () => false }),
+    properties: { dispose() {} },
+  };
+  const draws = [];
+  pause.set('paused');
+  const launch = watchGraphics(renderer, pause, (_, restoring) => draws.push(restoring), () => {}, startup);
+  advance(180_000);
+  await flush();
+  assert.deepEqual(draws, []);
+  advance(0, true);
+  for (let i = 0; i < 2; i++) {
+    canvas.dispatchEvent(new Event('webglcontextlost'));
+    canvas.dispatchEvent(new Event('webglcontextrestored'));
+    advance(180_000);
+    await flush();
+  }
+  assert.deepEqual(draws, []);
+  assert.ok(pause.recovering);
+  advance(0, false);
+  await launch;
+  assert.deepEqual(draws, [false]);
+  assert.equal(pause.recovering, false);
+  assert.equal(pause.state, 'paused');
+  startup.abort();
+  assert.equal(getEventListeners(canvas, 'webglcontextrestored').length, 0);
+});
+
+test('exit interrupts an outstanding shader poll without touching earlier batches', async (t) => {
+  const { startup } = launchClock(t);
+  let polls = 0;
+  const programs = [
+    { isReady: assert.fail },
+    { isReady() { polls++; return false; } },
+  ];
+  const compiling = linkPrograms({ info: { programs } }, new AbortController().signal, assert.fail, startup, 1);
+  await flush();
+  assert.equal(polls, 1);
+  startup.abort();
+  await assert.rejects(compiling, { name: 'AbortError' });
+});
+
+test('in-flight bitmap decodes wait for resume before uploading or requesting more', async (t) => {
+  const { advance, pause, startup } = launchClock(t);
+  const textures = new Map(Array.from({ length: 8 }, (_, i) => [i, 'srgb']));
+  const images = apartmentImages(textures, (n) => n);
+  await images.fetch(async (n) => n);
+  const gate = Promise.withResolvers();
+  let decoded = 0, closed = 0;
+  globalThis.createImageBitmap = async (id) => {
+    decoded++;
+    await gate.promise;
+    return { id, close() { closed++; } };
+  };
+  t.after(() => { delete globalThis.createImageBitmap; });
+  const uploaded = new Set();
+  const renderer = { initTexture(map) { uploaded.add(map.image.id); } };
+  const result = images.upload(renderer, new AbortController().signal, () => {}, startup);
+  await flush();
+  const inFlight = decoded;
+  assert.ok(inFlight > 0 && inFlight < textures.size);
+  pause.set('paused');
+  gate.resolve();
+  advance(180_000);
+  await flush();
+  assert.equal(decoded, inFlight);
+  assert.equal(uploaded.size, 0);
+  pause.set('loading');
+  await result;
+  assert.deepEqual(uploaded, new Set(textures.keys()));
+  assert.equal(closed, textures.size);
+});
+
+test('interleaved normal uploads preserve both images and their authored blue channels', async (t) => {
+  const { startup } = launchClock(t);
+  const textures = new Map([[1, ''], [2, '']]);
+  globalThis.createImageBitmap = async (id) => ({ id, width: 1, height: 1, close() {} });
+  globalThis.VideoFrame = class {
+    constructor(bitmap) {
+      this.id = bitmap.id;
+      this.format = 'BGRX';
+    }
+    async copyTo(bytes) {
+      bytes.set([30 + this.id, 20 + this.id, 10 + this.id, 255]);
+    }
+    close() {}
+  };
+  t.after(() => {
+    delete globalThis.createImageBitmap;
+    delete globalThis.VideoFrame;
+  });
+  const images = apartmentImages(textures, (n) => n, new Set(textures.keys()));
+  await images.fetch(async (n) => n);
+  const planes = [];
+  const renderer = { initTexture(map) { planes.push([...map.image.data]); } };
+  await images.upload(renderer, new AbortController().signal, () => {}, startup);
+  assert.deepEqual(planes.sort(), [[11, 21], [12, 22], [31], [32]]);
+});
 
 test('a slow body keeps its bytes across a long tab switch and continued progress', async (t) => {
   const advance = clock(t);

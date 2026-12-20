@@ -10,6 +10,7 @@ import shutil
 import sys
 import tempfile
 import threading
+import time
 import zlib
 from datetime import datetime, timedelta, timezone
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
@@ -107,7 +108,7 @@ def validate(site):
 def keep_cached_assets(site, previous):
     # A tab can stay in the menu across a deploy and only then request its
     # session, meshes and audio. Never replace the new entry point or a live URL.
-    # Pin the v0.5.3 asset tree alongside its source revision in pages.yml.
+    # Pin the v0.5.4 asset tree alongside its source revision in pages.yml.
     digest = hashlib.sha256()
     missing = []
     for source in sorted((previous / 'assets').iterdir()):
@@ -121,7 +122,7 @@ def keep_cached_assets(site, previous):
             continue
         with dest.open('rb') as f:
             require(hashlib.file_digest(f, 'sha256').digest() == data, f'Asset URL reused: {source.name}')
-    require(digest.hexdigest() == 'cb91b92983677d3ab9953598f2f143a771d495e2ae1f910711b0ec400657e2cb',
+    require(digest.hexdigest() == '22b8c40fd7cbb791f6946fd2cf6faad40ab8a1d57ebe1882af9e61093527385f',
             'The previous build does not match the published assets')
     for source, dest in missing:
         shutil.copyfile(source, dest)
@@ -130,13 +131,19 @@ def keep_cached_assets(site, previous):
 
 
 class PreviewServer(ThreadingHTTPServer):
-    # Chromium opens parallel connections for the room textures and the whole Foley bank.
+    # Leave room for Chromium's concurrent mesh, texture and audio connections.
     request_queue_size = 64
 
 
 class Handler(SimpleHTTPRequestHandler):
     def log_message(self, *args):
         pass
+
+    def copyfile(self, source, outputfile):
+        try:
+            super().copyfile(source, outputfile)
+        except (BrokenPipeError, ConnectionResetError):
+            pass  # Closing the browser interrupts active responses.
 
 
 def check_title(page):
@@ -149,6 +156,12 @@ def check_title(page):
     # Don't navigate away or remove the video while Chromium is still fetching it.
     page.wait_for_function("""() => {
         const clip = document.querySelector('#stage video');
+        if (clip.hidden && clip.paused) {
+            const quality = clip.getVideoPlaybackQuality();
+            const poster = document.querySelector('#stage img');
+            return quality.totalVideoFrames >= 60 && quality.droppedVideoFrames > 30 &&
+                   poster.complete && poster.naturalWidth && !clip.error;
+        }
         return !clip.hidden && !clip.paused && clip.currentTime > 0 && clip.buffered.length &&
                clip.buffered.end(clip.buffered.length - 1) >= clip.duration - 0.1;
     }""")
@@ -197,7 +210,12 @@ def exercise_room(page, packed_parts, screenshot=None):
     require(state['state'] == 'running' and state['mode'] == 'walk' and state['packedParts'] == packed_parts
             and state['parts'] >= packed_parts,
             'The full apartment did not start')
-    require(not page.evaluate('!!document.fullscreenElement'), 'Starting the game forced fullscreen')
+    require(not page.evaluate('!!document.fullscreenElement || !!document.pointerLockElement'),
+            'Starting the game captured the mouse or forced fullscreen')
+    require(page.evaluate('''() => {
+        const gl = document.querySelector('figure canvas').getContext('webgl2');
+        return gl.drawingBufferWidth === 1600 && gl.drawingBufferHeight === 1000 && !gl.isContextLost();
+    }'''), 'Full-size game buffer missing')
     require(page.title() == TITLE and page.locator('#world-name').text_content() == TITLE, 'Wrong room title')
     if screenshot:
         page.screenshot(path=screenshot / 'apartment.jpg')
@@ -259,6 +277,10 @@ def exercise_room(page, packed_parts, screenshot=None):
     require(len(after['hits']) == 1 and after['hits'][0]['effect'], 'Apartment: missed interaction')
     page.keyboard.press('Escape')
     page.locator('#pause-menu[open]').wait_for()
+    page.clock.fast_forward(750)
+    page.keyboard.press('Escape')
+    require(page.evaluate('__rage().state === "paused" && !document.pointerLockElement'),
+            'Repeated Escape resumed play or recaptured the mouse')
     page.locator('#undo').click()
     restored = page.evaluate('__rage()')
     require(not restored['hits'] and restored['loose'] == state['loose'] and page.locator('#undo').is_disabled(),
@@ -316,7 +338,66 @@ def switch_radio(page, key, genre):
     return song
 
 
-def check_stalled_start(browser, url):
+def check_graphics_fallback(pw, url):
+    """Real browser processes, no renderer spoofing or synthetic GL errors."""
+    for name, args in [('no WebGL', ['--disable-webgl']),
+                       ('software', ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'])]:
+        browser = pw.chromium.launch(channel='chromium', args=args)
+        try:
+            page = browser.new_page(service_workers='block')
+            errors, requests = [], []
+            page.on('pageerror', lambda e: errors.append(str(e)))
+            page.on('request', lambda r: requests.append(urlsplit(r.url).path))
+            cdp = browser.new_browser_cdp_session()
+
+            def cpu():
+                rows = cdp.send('SystemInfo.getProcessInfo')['processInfo']
+                return {p['id']: p['cpuTime'] for p in rows}
+
+            page.goto(url + '?qa=1')
+            page.locator('#quick-play').wait_for()
+            page.evaluate('Promise.all([...document.images].map(i => i.decode()))')
+            page.wait_for_load_state('networkidle')
+            # Network idle doesn't mean the software compositor has presented
+            # the first frame. Bound that wait separately from sustained CPU.
+            page.screenshot(timeout=5000)
+            before, start = cpu(), time.monotonic()
+            page.wait_for_timeout(1200)
+            after = cpu()
+            cores = sum(after[p] - before[p] for p in before.keys() & after.keys()) / (time.monotonic() - start)
+            require(cores < .75, f'{name}: idle menu used {cores:.2f} CPU cores')
+            require(page.evaluate('''() => {
+                const video = document.querySelector('#stage video');
+                return video.hidden && video.paused && !video.currentSrc && !document.querySelector('.title-block canvas');
+            }'''), f'{name}: menu started animation')
+            page.locator('#quick-play').click()
+            page.locator('#graphics-error[open]').wait_for(timeout=5000)
+            page.keyboard.press('Escape')
+            page.locator('#graphics-error').wait_for(state='hidden')
+            require(not errors and page.locator('#game').is_hidden() and
+                    not page.evaluate('!!document.pointerLockElement || !!history.state?.playing') and
+                    not any(re.search(r'/(?:session|apartment)-[\w-]{8}\.js$|\.(webm|json|bin|wav)$', path)
+                            for path in requests),
+                    f'{name}: unsupported Play entered the room or requested game assets: {errors[:3]} {requests[-4:]}')
+            print(f'Chromium: {name}, static menu {cores:.2f} cores, no room downloads or capture', flush=True)
+        finally:
+            browser.close()
+
+
+def check_shutdown(browser, url, options):
+    page = browser.new_page(service_workers='block', reduced_motion='reduce')
+    page.goto(url + options)
+    page.locator('#quick-play').click()
+    # Close during texture submission, not while waiting for the first byte.
+    page.locator('#start .room-step').filter(has_text='Applying textures').wait_for(timeout=90_000)
+    start = time.monotonic()
+    browser.close()
+    elapsed = time.monotonic() - start
+    require(elapsed < 3, f'Chromium took {elapsed:.2f}s to close during loading')
+    print(f'Chromium: closed during loading in {elapsed:.2f}s', flush=True)
+
+
+def check_stalled_start(browser, url, options):
     """A pending room request must not trap the player behind the loading loop."""
     page = browser.new_page(service_workers='block', reduced_motion='reduce')
     pending = []
@@ -337,10 +418,24 @@ def check_stalled_start(browser, url):
     try:
         page.route('**/*', intercept)
         page.clock.install()
-        page.goto(url)
+        page.goto(url + options)
+        navigation = page.context.new_cdp_session(page)
+        def history_index():
+            return navigation.send('Page.getNavigationHistory')['currentIndex']
+
+        menu_index = history_index()
         with page.expect_request(manifest):
             page.locator('#quick-play').click()
         require(page.locator('#start .loading-mug').is_visible(), 'Missing loading screen')
+        require(not page.evaluate('!!document.pointerLockElement'), 'Loading captured the mouse')
+        page.locator('#pause').click()
+        page.locator('#game[data-state="paused"]').wait_for()
+        page.clock.fast_forward(180_000)
+        page.keyboard.press('Escape')
+        require(len(pending) == 1 and page.locator('#pause-menu[open]').is_visible(),
+                'A paused transfer timed out or Escape resumed it')
+        page.locator('#resume').click()
+        require(not page.evaluate('!!document.pointerLockElement'), 'Resuming a download captured the mouse')
         with page.expect_request(manifest):
             page.clock.fast_forward(16_000)
         page.clock.fast_forward(16_000)
@@ -349,7 +444,16 @@ def check_stalled_start(browser, url):
                 f'Expected one retry, then a recoverable failure: {errors[:3]}')
         page.locator('#menu').click()
         page.locator('#quick-play').wait_for()
-        print('Chromium: stalled request, one retry, exit to menu OK', flush=True)
+        require(history_index() == menu_index, 'Exit left a duplicate menu in browser history')
+        with page.expect_request(manifest):
+            page.locator('#quick-play').click()
+        page.locator('#pause').click()
+        page.locator('#pause-menu[open]').wait_for()
+        page.go_back()
+        page.locator('#quick-play').wait_for()
+        require(history_index() == menu_index and not page.evaluate('!!document.pointerLockElement'),
+                'Back did not return to the original menu')
+        print('Chromium: pause, stalled transfer, one retry, Exit and Back during loading OK', flush=True)
     finally:
         page.close()
 
@@ -359,7 +463,9 @@ def smoke(root, packed_parts, screenshot):
     with PreviewServer(('127.0.0.1', 0), lambda *args: Handler(*args, directory=root)) as server, sync_playwright() as pw:
         threading.Thread(target=server.serve_forever, daemon=True).start()
         url = f'http://127.0.0.1:{server.server_port}/{SLUG}/'
+        check_graphics_fallback(pw, url)
         software_gl = sys.platform == 'linux' and os.environ.get('LIBGL_ALWAYS_SOFTWARE') == '1'
+        options = '?qa=1' if sys.platform == 'darwin' else '?qa=1&software=1'
         if sys.platform == 'darwin':
             browser = pw.chromium.launch(channel='chromium', args=['--use-angle=metal', '--enable-gpu'])
         elif software_gl:
@@ -386,7 +492,7 @@ def smoke(root, packed_parts, screenshot):
             page.on('response', lambda r: errors.append(f'HTTP {r.status}: {urlsplit(r.url).path}')
                     if r.status >= 400 else None)
             page.clock.install()
-            page.goto(url + '?qa=1')
+            page.goto(url + options)
             require(not page.locator('input, form').count(), 'Unexpected form in a static game')
             policy = page.locator('meta[http-equiv="Content-Security-Policy"]').get_attribute('content')
             connections = [d.split() for d in policy.split(';') if d.strip().startswith('connect-src')]
@@ -424,7 +530,7 @@ def smoke(root, packed_parts, screenshot):
             if screenshot:
                 page.screenshot(path=screenshot / 'menu.jpg')
             # A stale hash must not affect the launch.
-            page.goto(url + '?qa=1#legacy')
+            page.goto(url + options + '#legacy')
             page.keyboard.press('ArrowRight')
             check_title(page)
             page.locator('#quick-play').click()
@@ -463,9 +569,11 @@ def smoke(root, packed_parts, screenshot):
             require(not errors, f'Browser failed: {errors[:5]}')
             print('Chromium: single map, project path, links, social card, old hash and exit OK')
             page.close()
-            check_stalled_start(browser, url)
+            check_stalled_start(browser, url, options)
+            check_shutdown(browser, url, options)
         finally:
-            browser.close()
+            if browser.is_connected():
+                browser.close()
             server.shutdown()
 
 

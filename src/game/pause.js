@@ -1,6 +1,5 @@
-// Escape can arrive as both a key press and loss of fullscreen or pointer lock.
-// Count these as a single request to pause, not an immediate resume.
-const ECHO = 450;
+// Escape, loss of pointer lock and leaving fullscreen all pause. Only an
+// explicit action in the menu can resume or capture the mouse again.
 const fine = matchMedia('(pointer: fine)');
 const root = document.documentElement;
 const request = root.requestFullscreen ?? root.webkitRequestFullscreen;
@@ -30,8 +29,7 @@ export function createPause(game) {
   let loaded = false,
     failed = false,
     recovering = false,
-    paused = false,
-    since = 0;
+    paused = false;
   let locked = document.pointerLockElement === canvas,
     full = Boolean(fullscreenElement());
   const current = () => (failed ? 'failed' : paused ? 'paused' : loaded ? 'running' : 'loading');
@@ -59,9 +57,9 @@ export function createPause(game) {
   labelFullscreen();
   if (supported) fullscreen.onclick = toggleFullscreen;
 
-  function emit() {
+  function emit(recoveryChanged = false) {
     const next = current();
-    if (next === shown) return;
+    if (next === shown && !recoveryChanged) return;
     shown = game.dataset.state = next;
     for (const fn of listeners) fn(next);
   }
@@ -73,21 +71,20 @@ export function createPause(game) {
   function pause() {
     if (paused || failed) return;
     paused = true;
-    since = performance.now();
+    title.textContent = loaded ? 'Paused' : 'Loading paused';
     open();
     emit();
   }
   // Only a direct gesture can restore pointer lock.
   function resume(gesture) {
-    if (!paused || failed || recovering) return;
+    if (!paused || failed || recovering || document.hidden) return;
     paused = false;
     message.hidden = true;
     dialog.close();
-    if (gesture) lockPointer(canvas);
+    if (loaded && gesture) lockPointer(canvas);
     canvas.focus({ preventScroll: true });
     emit();
   }
-  const echo = () => performance.now() - since < ECHO;
 
   addEventListener(
     'keydown',
@@ -112,25 +109,15 @@ export function createPause(game) {
         return;
       }
       if (e.key !== 'Escape') return;
-      // Do not dismiss a new menu on a repeated Escape.
-      if (paused) {
-        if (e.repeat || echo() || failed || recovering) e.preventDefault();
-        return;
-      }
       e.preventDefault();
       pause();
     },
     true,
   );
-  dialog.addEventListener('cancel', (e) => {
-    e.preventDefault();
-    if (!echo()) resume(true);
-  });
+  dialog.addEventListener('cancel', (e) => e.preventDefault());
   // Some browsers close a modal after repeated Escape without a cancellable event.
   dialog.addEventListener('close', () => {
-    if (!paused) return;
-    if (failed || recovering || echo()) open();
-    else resume(true);
+    if (paused && !dialog.open) open();
   });
   document.addEventListener('pointerlockchange', () => {
     const now = document.pointerLockElement === canvas;
@@ -141,20 +128,14 @@ export function createPause(game) {
   function syncFullscreen() {
     const now = Boolean(fullscreenElement());
     if (full === now) return;
-    // The Esc that only left fullscreen during the pause must not also resume the game.
-    if (!now) {
-      if (paused) since = performance.now();
-      else pause();
-    }
+    if (!now) pause();
     full = now;
     labelFullscreen();
     if (!failed && !recovering) message.hidden = true;
   }
   for (const type of ['fullscreenchange', 'webkitfullscreenchange'])
     document.addEventListener(type, syncFullscreen);
-  addEventListener('blur', () => {
-    if (loaded) pause();
-  });
+  addEventListener('blur', pause);
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) pause();
   });
@@ -167,6 +148,7 @@ export function createPause(game) {
     },
     listen(fn) {
       listeners.add(fn);
+      return () => listeners.delete(fn);
     },
     pause,
     resume,
@@ -181,8 +163,10 @@ export function createPause(game) {
       message.hidden = !active;
       if (active) {
         message.textContent = 'Restoring graphics…';
-        pause();
+        if (!paused) return pause();
+        q('#menu').focus();
       } else q('#resume').focus();
+      emit(true);
     },
     start() {
       loaded = true;
@@ -193,7 +177,6 @@ export function createPause(game) {
     fail(text) {
       if (failed) return;
       failed = paused = true;
-      since = performance.now();
       title.textContent = 'Room unavailable';
       message.textContent = text;
       message.hidden = false;

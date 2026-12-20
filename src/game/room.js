@@ -948,7 +948,7 @@ function chairCores({ parts, colors }, atlas) {
   });
 }
 
-export function buildRoom({
+export async function buildRoom({
   scene,
   room,
   canonical,
@@ -960,6 +960,7 @@ export function buildRoom({
   offsets,
   marks,
   regions,
+  startup,
 }) {
   const { model, layout, studio } = room;
   const bindPose = new T.Matrix4().makeRotationFromQuaternion(new T.Quaternion().fromArray(layout.rotation));
@@ -1102,6 +1103,7 @@ export function buildRoom({
   const byId = new Map(),
     parts = [null];
   for (const spec of recipe.parts) {
+    if ((parts.length - 1) % 32 === 0) await startup.checkpoint();
     const { id } = spec,
       key = spec.extra ?? `src-${String(id).padStart(2, '0')}`;
     const index = parts.length,
@@ -1217,9 +1219,11 @@ export function buildRoom({
     actors.add(mesh);
     // The sealed courses carry exact build-time extents. A transformed
     // mesh still needs the tight world-space test against its vertices.
-    const sealed = spec.role === 'brick' && geometry.boundingBox && isIdentity(fit);
-    if (!sealed) geometry.computeBoundingBox();
-    const box = new T.Box3().setFromObject(mesh, !sealed),
+    const identity = isIdentity(fit);
+    if (!(identity && spec.role === 'brick' && geometry.boundingBox)) geometry.computeBoundingBox();
+    // In the authored bind pose the local box already is the tight world
+    // box. Only transformed surfaces need a second pass over the vertices.
+    const box = new T.Box3().setFromObject(mesh, !identity),
       center = box.getCenter(new T.Vector3()),
       size = box.getSize(new T.Vector3());
     const local = fit.clone().premultiply(new T.Matrix4().makeTranslation(-center.x, -center.y, -center.z));
@@ -1270,6 +1274,7 @@ export function buildRoom({
     if (!byId.has(id)) byId.set(id, []);
     byId.get(id).push(part);
   }
+  await startup.checkpoint();
   // An unsplit scan has no part ID. Preserve the same finish on the unseen side before and
   // after separation only where all parts agree. Mixed furniture uses its photographed skin.
   for (const [id, whole] of intact) {
@@ -1329,14 +1334,18 @@ export function buildRoom({
     const patch = tabletopPatch(plate, shared, atlas, id, desk, rect);
     if (patch) patches.set(id, { patch, parent });
   }
+  await startup.checkpoint();
   const compressed = new Set(),
     fringe = createFray(scene, byId),
     dents = createDents();
   const textiles = studio?.continuous ? createTextiles(parts) : null;
+  await startup.checkpoint();
   const plaster = studio?.continuous ? createPlaster(parts, marks) : null;
   const furnishings = studio?.continuous ? createFurnishings(parts) : null;
+  await startup.checkpoint();
   const devices = studio?.continuous ? createDevices(parts) : null;
   const brittle = studio?.continuous ? createBrittleDetails(parts) : null;
+  await startup.checkpoint();
   // The 37 courses behind the lime coat need neither a draw nor a second
   // shadow while sealed. Keep their real meshes in picking and simulation.
   const courses = parts.filter((p) => p?.role === 'brick');
@@ -1497,6 +1506,7 @@ export function buildRoom({
     }
   }
   const collectFinishes = studio?.continuous ? finishBatches(parts, actors) : null;
+  await startup.checkpoint();
   function refresh() {
     fringe.invalidate();
     selected.length = fallen.length = 0;

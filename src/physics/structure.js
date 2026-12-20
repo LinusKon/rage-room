@@ -276,7 +276,24 @@ function floorContacts(parts) {
   return contacts;
 }
 
-export function createStructure(scene, room, chips, audio, camera) {
+// Gameplay yields between batches of fixed colliders. Offline simulations
+// consume the same sequence synchronously, including Rapier handle order.
+export function createStructure(scene, room, chips, audio, camera, startup) {
+  const setup = assemble(scene, room, chips, audio, camera);
+  async function prepare() {
+    for (;;) {
+      await startup.checkpoint();
+      const step = setup.next();
+      if (step.done) return step.value;
+    }
+  }
+  if (startup) return prepare();
+  let step;
+  do step = setup.next(); while (!step.done);
+  return step.value;
+}
+
+function* assemble(scene, room, chips, audio, camera) {
   const { parts, byId, fallen } = room;
   const clinks = createClinks(audio, camera, room.box),
     cracks = new Map();
@@ -287,6 +304,7 @@ export function createStructure(scene, room, chips, audio, camera) {
     bores = new Map(),
     active = [];
   const mechanisms = createMechanisms(room, chips, motion, audio);
+  yield;
   let physicsTime = 0;
   const waves = createPaneWaves(kick, (hit) => {
     strike(hit);
@@ -338,8 +356,10 @@ export function createStructure(scene, room, chips, audio, camera) {
         .setCollisionGroups(0x00010006),
     );
   }
+  let inserted = 0;
   for (const p of parts) {
     if (!p) continue;
+    if (inserted++ % 32 === 0) yield;
     p.loose = false;
     if (p.drape) continue; // No invisible rigid slab after the sheet has slid away.
     const { center: c, size: s } = p;
@@ -513,6 +533,7 @@ export function createStructure(scene, room, chips, audio, camera) {
         collider.setTranslationWrtParent({ x: -c.x, y: -c.y, z: -c.z });
       };
   }
+  yield;
   room.devices?.bind?.(chips);
   const landing = room.scenery?.length ? createLanding(room, chips, motion) : null;
   room.landing = landing;

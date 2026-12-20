@@ -252,7 +252,7 @@ function connectCourtyard(context, destination, buffer, opening) {
   };
 }
 
-export function createAudio(button) {
+export function createAudio(button, startup) {
   const buffers = new Map();
   const voices = new Set();
   let enabled = button.getAttribute('aria-pressed') !== 'false';
@@ -294,9 +294,12 @@ export function createAudio(button) {
   showState();
 
   async function decode(url) {
-    const response = await fetch(url);
+    await startup.checkpoint();
+    const response = await fetch(url, { signal: startup.signal });
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    return context.decodeAudioData(await response.arrayBuffer());
+    const bytes = await response.arrayBuffer();
+    await startup.checkpoint();
+    return context.decodeAudioData(bytes);
   }
 
   const stream = new Audio();
@@ -326,6 +329,7 @@ export function createAudio(button) {
           outside.change = connectCourtyard(context, output.master, buffer, outside.opening);
         })
         .catch((error) => {
+          if (startup.signal.aborted) return;
           failedFiles++;
           showState();
           console.warn('Foley: courtyard', error);
@@ -352,26 +356,25 @@ export function createAudio(button) {
     buffers.set('crumble', crumble(context));
     buffers.set('pane-snap', paneSnap(context));
     buffers.set('water', waterSound(context));
-    decode(contactsUrl)
-      .then((buffer) => buffers.set('contacts', buffer))
-      .catch((error) => {
-        failedFiles++;
-        showState();
-        console.warn('Foley: contact bank', error);
-      });
-    for (const [file, url] of Object.entries(urls)) {
-      const name = file.slice(file.lastIndexOf('/') + 1, -4);
-      decode(url)
-        .then((buffer) => {
+    // Keep the entry crack synchronous without starting the entire Foley bank
+    // alongside the room. Each worker waits for its decoder before fetching more.
+    const files = [['contacts', contactsUrl], ...Object.entries(urls)].values();
+    async function loadNext() {
+      for (const [file, url] of files) {
+        const name = file === 'contacts' ? file : file.slice(file.lastIndexOf('/') + 1, -4);
+        try {
+          const buffer = await decode(url);
           buffers.set(name, buffer);
           if (name === 'glass-shatter') slivers(context, buffer, buffers);
-        })
-        .catch((error) => {
+        } catch (error) {
+          if (startup.signal.aborted) return;
           failedFiles++;
           showState();
           console.warn(`Foley: ${name}`, error);
-        });
+        }
+      }
     }
+    for (let i = 0; i < 3; i++) loadNext();
   }
 
   function resume() {

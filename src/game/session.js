@@ -13,9 +13,10 @@ const palette = {
   screen: '#72ba77',
 };
 
-export async function launch(audio, pause) {
-  const { loadApartment } = await readyWithin(import('./apartment.js'));
-  const { world, media } = await loadApartment(Object.keys(palette));
+export async function launch(audio, pause, startup) {
+  const { loadApartment } = await readyWithin(import('./apartment.js'), startup);
+  const { world, media } = await loadApartment(Object.keys(palette), startup);
+  await startup.checkpoint();
   const { title, layout, recipe, regions } = world;
   const { model, studio, empty } = media;
   const room = { model, layout, key: 'apartment', title, studio };
@@ -32,6 +33,6 @@ export async function launch(audio, pause) {
       atlas: null,
       offsets: null,
     },
-    { qa: new URLSearchParams(location.search).has('qa'), audio, pause },
+    { qa: new URLSearchParams(location.search).has('qa'), audio, pause, startup },
   );
 }
