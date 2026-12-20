@@ -6,7 +6,9 @@
 
 Pick up the spray can to switch from drill to West Coast hip-hop. Spray a line across the desk and the mug. Hit the mug with the axe and watch the paint go with the pieces. Undo the hit, switch to the chainsaw and cut through the desk instead.
 
-Rage Room is a first-person physics sandbox in a furnished apartment. It runs in your browser with Three.js and Rapier. No account, installation or API key required. Use a recent browser with **hardware-accelerated WebGL 2 and WebAssembly**. If graphics acceleration is unavailable, Play explains how to enable it before downloading the room.
+Rage Room is a first-person physics sandbox in a furnished apartment. It runs in your browser with Three.js and Rapier. No account, installation or API key required. Use a recent browser with **hardware-accelerated WebGL 2 and WebAssembly**. Play checks support before downloading the room. The game won’t run on a software renderer because it can overload the CPU.
+
+If Chrome reports a graphics problem, check **Settings → System → Use graphics acceleration when available**, relaunch Chrome and open `chrome://gpu`. Look for **WebGL2: Hardware accelerated**. If the game reports a download problem instead, exit and reload the page.
 
 The menu plays a 3.6 MB tour of the painted apartment. With reduced motion or software graphics, it uses a still image instead. If the browser blocks the intro, click the speaker to enable sound. Starting the game loads about 125 MB of game data. Radio tracks load on demand.
 

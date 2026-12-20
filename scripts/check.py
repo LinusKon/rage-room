@@ -105,10 +105,9 @@ def validate(site):
     return sum(1 for p in manifest['pieces'] if not p['shard'] and p['profile'] not in ('instrument', 'exterior'))
 
 
-def keep_cached_assets(site, previous):
+def keep_cached_assets(site, previous, expected):
     # A tab can stay in the menu across a deploy and only then request its
     # session, meshes and audio. Never replace the new entry point or a live URL.
-    # Pin the v0.5.4 asset tree alongside its source revision in pages.yml.
     digest = hashlib.sha256()
     missing = []
     for source in sorted((previous / 'assets').iterdir()):
@@ -122,8 +121,7 @@ def keep_cached_assets(site, previous):
             continue
         with dest.open('rb') as f:
             require(hashlib.file_digest(f, 'sha256').digest() == data, f'Asset URL reused: {source.name}')
-    require(digest.hexdigest() == '22b8c40fd7cbb791f6946fd2cf6faad40ab8a1d57ebe1882af9e61093527385f',
-            'The previous build does not match the published assets')
+    require(digest.hexdigest() == expected, 'The previous build does not match the published assets')
     for source, dest in missing:
         shutil.copyfile(source, dest)
     require(sum(p.stat().st_size for p in site.rglob('*') if p.is_file()) < MAX_BYTES, 'Site exceeds the 1 GB budget')
@@ -340,8 +338,12 @@ def switch_radio(page, key, genre):
 
 def check_graphics_fallback(pw, url):
     """Real browser processes, no renderer spoofing or synthetic GL errors."""
-    for name, args in [('no WebGL', ['--disable-webgl']),
-                       ('software', ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'])]:
+    for name, args, warning in [
+        ('no WebGL', ['--disable-webgl'], 'WebGL 2'),
+        ('no WebGL 2', ['--disable-webgl2'], 'WebGL 2'),
+        ('software', ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'], 'software rendering'),
+        ('no WebAssembly', ['--js-flags=--jitless'], 'WebAssembly'),
+    ]:
         browser = pw.chromium.launch(channel='chromium', args=args)
         try:
             page = browser.new_page(service_workers='block')
@@ -372,6 +374,7 @@ def check_graphics_fallback(pw, url):
             }'''), f'{name}: menu started animation')
             page.locator('#quick-play').click()
             page.locator('#graphics-error[open]').wait_for(timeout=5000)
+            require(warning in page.locator('#graphics-message').inner_text(), f'{name}: wrong explanation')
             page.keyboard.press('Escape')
             page.locator('#graphics-error').wait_for(state='hidden')
             require(not errors and page.locator('#game').is_hidden() and
@@ -387,14 +390,23 @@ def check_graphics_fallback(pw, url):
 def check_shutdown(browser, url, options):
     page = browser.new_page(service_workers='block', reduced_motion='reduce')
     page.goto(url + options)
-    page.locator('#quick-play').click()
+    with page.expect_request(url + 'assets/flat-*.json'):
+        page.locator('#quick-play').click()
+    # One GPU slot. A competing WebGL surface during the download must not
+    # strand the game on an evicted context before it gets to its first draw.
+    other = page.evaluate_handle('''() => {
+        const c = document.createElement('canvas');
+        c.width = c.height = 1;
+        return c.getContext('webgl2');
+    }''')
+    require(other.evaluate('gl => !!gl && !gl.isContextLost()'), 'Could not open the competing WebGL surface')
     # Close during texture submission, not while waiting for the first byte.
     page.locator('#start .room-step').filter(has_text='Applying textures').wait_for(timeout=90_000)
     start = time.monotonic()
     browser.close()
     elapsed = time.monotonic() - start
     require(elapsed < 3, f'Chromium took {elapsed:.2f}s to close during loading')
-    print(f'Chromium: closed during loading in {elapsed:.2f}s', flush=True)
+    print(f'Chromium: single-context handoff OK, closed during loading in {elapsed:.2f}s', flush=True)
 
 
 def check_stalled_start(browser, url, options):
@@ -440,6 +452,8 @@ def check_stalled_start(browser, url, options):
             page.clock.fast_forward(16_000)
         page.clock.fast_forward(16_000)
         page.locator('#game[data-state="failed"] #pause-menu[open]').wait_for()
+        message = page.locator('#pause-msg').inner_text()
+        require('room files' in message and 'WebGL' not in message, f'Misreported failed download: {message}')
         require(len(pending) == 2 and not errors and not page.locator('#resume').is_visible(),
                 f'Expected one retry, then a recoverable failure: {errors[:3]}')
         page.locator('#menu').click()
@@ -466,14 +480,15 @@ def smoke(root, packed_parts, screenshot):
         check_graphics_fallback(pw, url)
         software_gl = sys.platform == 'linux' and os.environ.get('LIBGL_ALWAYS_SOFTWARE') == '1'
         options = '?qa=1' if sys.platform == 'darwin' else '?qa=1&software=1'
+        limit = '--max-active-webgl-contexts=1'
         if sys.platform == 'darwin':
-            browser = pw.chromium.launch(channel='chromium', args=['--use-angle=metal', '--enable-gpu'])
+            browser = pw.chromium.launch(channel='chromium', args=[limit, '--use-angle=metal', '--enable-gpu'])
         elif software_gl:
             # Xvfb + Mesa uses llvmpipe rather than the headless shell's
             # SwiftShader. Keep the full game resolution, materials and shadows.
-            browser = pw.chromium.launch(headless=False, args=['--enable-gpu', '--use-angle=gl', '--ignore-gpu-blocklist'])
+            browser = pw.chromium.launch(headless=False, args=[limit, '--enable-gpu', '--use-angle=gl', '--ignore-gpu-blocklist'])
         else:
-            browser = pw.chromium.launch(args=['--enable-unsafe-swiftshader'])
+            browser = pw.chromium.launch(args=[limit, '--enable-unsafe-swiftshader'])
         try:
             page = browser.new_page(viewport={'width': 1280, 'height': 800}, service_workers='block', accept_downloads=False)
             errors = []
@@ -581,7 +596,9 @@ def check(screenshot=None, previous=None):
     site = Path(__file__).resolve().parents[1] / 'dist'
     packed_parts = validate(site)
     if previous is not None:
-        keep_cached_assets(site, previous)
+        # Exact asset trees served with the two menus, pinned to the revisions in pages.yml.
+        keep_cached_assets(site, previous / '0.5.5/dist', 'c6b57ce79be041644c39e3f790a93985928d1cd77600e314363ac6ea0f25b10c')
+        keep_cached_assets(site, previous / '0.5.4/dist', '22b8c40fd7cbb791f6946fd2cf6faad40ab8a1d57ebe1882af9e61093527385f')
     # Expose only dist/ on loopback, at the same subpath as on GitHub Pages.
     with tempfile.TemporaryDirectory() as root:
         (Path(root) / SLUG).symlink_to(site, target_is_directory=True)

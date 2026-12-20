@@ -270,7 +270,7 @@ function splitCSS(block, button) {
 
 export function createMenuGlass(button, video, poster) {
   const canvas = document.createElement('canvas');
-  const gl = graphicsContext(canvas, { depth: false });
+  const { gl } = graphicsContext(canvas, { depth: false });
   const block = button.parentElement,
     letters = block.querySelector('h1 img');
   const fallback = { animated: false, shatter: () => splitCSS(block, button), dispose() {} };
@@ -289,6 +289,7 @@ export function createMenuGlass(button, video, poster) {
   gl.linkProgram(program);
   if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
     gl.deleteProgram(program);
+    gl.getExtension('WEBGL_lose_context')?.loseContext();
     return fallback;
   }
   gl.useProgram(program);

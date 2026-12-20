@@ -1,9 +1,33 @@
 import { Box3, Vector3 } from 'three';
 import { fasten, mountOf, openFitting, separateFitting } from './household.js';
-import { textileRelease } from '../textiles/textiles.js';
 import { fastenBotany, botanyRelease } from '../materials/botany.js';
 import { fastenWashroom, washroomRelease } from './washroom.js';
 import { fittingsRelease } from './fittings.js';
+
+// Keep the release rules independent of the drape solver. Menu audio imports
+// the material predicates before Play can check whether WebAssembly exists.
+function textileRelease(batch, p, hit, out) {
+  if (!p.study) return;
+  // A slit through a blanket never creates a rigid falling shell.
+  if (p.drape) {
+    out.delete(p);
+    return;
+  }
+  if (!p.loose && (p.weave === 'foam' || p.weave === 'down')) {
+    const power = hit.tool === 'mallet' ? 2 : 1;
+    if ((hit.textileLoad ?? hit.stage * power) >= (p.weave === 'down' ? 3 : 4)) {
+      out.add(p);
+      hit.effect = p.weave === 'down' ? 'Cushion freed' : 'Upholstery torn loose';
+    }
+  }
+  if (!out.has(p)) return;
+  if (p.profile === 'chair' && p.role === 'seat' && p.kind === 'wood') {
+    for (const q of batch) if (!q.loose && q.role === 'seat' && q.weave === 'foam') out.add(q);
+  }
+  if (p.profile === 'sofa' && p.role === 'frame' && p.kind === 'wood') {
+    for (const q of batch) if (!q.loose && q.weave === 'foam' && q.bay === p.bay) out.add(q);
+  }
+}
 
 const ledges = new Set([
   'desk',

@@ -60,7 +60,7 @@ export function createFoyer(lobby) {
   document.addEventListener('visibilitychange', motion, options);
   motion();
   createMenuMusic(lobby.querySelector('#menu-sound'), document.querySelector('#sound'), loadIntro, events.signal);
-  return async (event, audio, loading) => {
+  async function enter(event, audio, loading) {
     events.abort();
     video.pause();
     lobby.inert = true;
@@ -88,5 +88,6 @@ export function createFoyer(lobby) {
     title.querySelector('img').removeAttribute('src');
     title.style.removeProperty('--letters');
     button.onclick = null;
-  };
+  }
+  return { enter, get hasGraphics() { return !!glass?.animated; } };
 }

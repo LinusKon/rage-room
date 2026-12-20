@@ -5,30 +5,6 @@ import { createRug } from './rug.js';
 import { refine, refinedGeometry } from '../render/refine.js';
 import { stitch } from './cloth-net.js';
 
-// Only an actual mounting can fail. A slit through a blanket, however wide,
-// never creates a rigid falling shell over the timber underneath it.
-export function textileRelease(batch, p, hit, out) {
-  if (!p.study) return;
-  if (p.drape) {
-    out.delete(p);
-    return;
-  }
-  if (!p.loose && (p.weave === 'foam' || p.weave === 'down')) {
-    const power = hit.tool === 'mallet' ? 2 : 1;
-    if ((hit.textileLoad ?? hit.stage * power) >= (p.weave === 'down' ? 3 : 4)) {
-      out.add(p);
-      hit.effect = p.weave === 'down' ? 'Cushion freed' : 'Upholstery torn loose';
-    }
-  }
-  if (!out.has(p)) return;
-  if (p.profile === 'chair' && p.role === 'seat' && p.kind === 'wood') {
-    for (const q of batch) if (!q.loose && q.role === 'seat' && q.weave === 'foam') out.add(q);
-  }
-  if (p.profile === 'sofa' && p.role === 'frame' && p.kind === 'wood') {
-    for (const q of batch) if (!q.loose && q.weave === 'foam' && q.bay === p.bay) out.add(q);
-  }
-}
-
 // These parts have their own continuous mesh. A contact belongs to the cloth at
 // that point, not to a room-space grid cell or the entire metre-wide cushion.
 export function weaveOf({ profile, kind, role }) {
