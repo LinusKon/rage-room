@@ -72,7 +72,7 @@ function fixture() {
   return { room, add, physics };
 }
 
-function kilim(role = 'rug', y = 0) {
+async function kilim(role = 'rug', y = 0) {
   const { add, room } = fixture();
   const rug = add(
     1,
@@ -88,7 +88,7 @@ function kilim(role = 'rug', y = 0) {
     role === 'rug' ? 'wood' : 'ceramic',
     new T.BoxGeometry(1.5, 0.02, 1).translate(0, y - 0.01, 0),
   );
-  const cloth = createTextiles(room.parts),
+  const cloth = await createTextiles(room.parts),
     camera = new T.PerspectiveCamera(45, 1, 0.02, 5),
     history = [];
   camera.rotation.x = -Math.PI / 2;
@@ -113,8 +113,8 @@ function kilim(role = 'rug', y = 0) {
   return { rug, cloth, aim, strike, history };
 }
 
-test('the terry mat gathers above the bathroom tile, then opens through both skins and rewinds', () => {
-  const { rug, cloth, aim, strike, history } = kilim('bathMat', 0.014);
+test('the terry mat gathers above the bathroom tile, then opens through both skins and rewinds', async () => {
+  const { rug, cloth, aim, strike, history } = await kilim('bathMat', 0.014);
   const original = aim();
   strike(original, 0);
   cloth.tick(1.3);
@@ -137,8 +137,8 @@ test('the terry mat gathers above the bathroom tile, then opens through both ski
   assert.equal(aim().point.y, original.point.y);
 });
 
-test('a coarse double-sided rug springs up, frays, opens to the parquet and widens from the lip', () => {
-  const { rug, cloth, aim, strike, history } = kilim();
+test('a coarse double-sided rug springs up, frays, opens to the parquet and widens from the lip', async () => {
+  const { rug, cloth, aim, strike, history } = await kilim();
   const source = rug.mesh.geometry,
     far = aim(0.4).point.y,
     initial = aim();
@@ -173,8 +173,8 @@ test('a coarse double-sided rug springs up, frays, opens to the parquet and wide
   assert.equal(aim().point.y, initial.point.y);
 });
 
-test('a pinch gathers only nearby pile; release, replay and a separate bound-edge tear preserve the first opening', () => {
-  const { rug, cloth, aim, strike } = kilim();
+test('a pinch gathers only nearby pile; release, replay and a separate bound-edge tear preserve the first opening', async () => {
+  const { rug, cloth, aim, strike } = await kilim();
   strike(aim(), 0);
   cloth.tick(1.2);
   strike(aim(), 2);

@@ -1,5 +1,6 @@
 export function loadingStep(text) {
-  const step = document.querySelector('#start .room-step');
+  const step = document.querySelector('#game[data-recovering] #graphics-progress') ??
+    document.querySelector('#start .room-step');
   if (step) step.textContent = text;
 }
 

@@ -1,4 +1,4 @@
-import { DataTexture, LinearFilter, LinearMipmapLinearFilter, RedFormat, RepeatWrapping, RGFormat, ShaderChunk, Texture } from 'three';
+import { DataTexture, LinearFilter, LinearMipmapLinearFilter, RedFormat, RepeatWrapping, RGFormat, ShaderChunk, SRGBColorSpace, Texture } from 'three';
 import { idleTimer, loadingStep } from './apartment-load.js';
 
 // Share one cursor rather than retaining one pending decoded image per surface.
@@ -34,6 +34,41 @@ function put(renderer, map, image) {
     renderer.initTexture(map);
   } finally {
     map.image = null;
+  }
+}
+
+// Keep each transfer within 4 MiB. The source stays in the decoder: no
+// canvas, resampling, colour conversion or second full-size pixel buffer.
+const stripPixels = 1024 * 1024;
+async function uploadStrips(renderer, map, bitmap, signal, progress, startup) {
+  const { width, height } = bitmap;
+  const rows = Math.floor(stripPixels / width);
+  // Let Three allocate the original sRGB storage, mip chain and sampler.
+  map.source.dataReady = false;
+  try {
+    put(renderer, map, bitmap);
+  } finally {
+    map.source.dataReady = true;
+  }
+  const gl = renderer.getContext(), target = gl.TEXTURE_2D;
+  const handle = renderer.properties.get(map).__webglTexture;
+  for (let y = 0; y < height; y += rows) {
+    if (startup) await startup.checkpoint(signal);
+    signal.throwIfAborted();
+    const count = Math.min(rows, height - y);
+    // Another decoder can use unit zero while this one waits on its fence.
+    // Neither a binding nor a source offset may leak across that wait.
+    renderer.state.bindTexture(target, handle, gl.TEXTURE0);
+    try {
+      gl.pixelStorei(gl.UNPACK_SKIP_ROWS, y);
+      gl.texSubImage2D(target, 0, 0, y, width, count, gl.RGBA, gl.UNSIGNED_BYTE, bitmap);
+      if (y + count === height) gl.generateMipmap(target);
+    } finally {
+      gl.pixelStorei(gl.UNPACK_SKIP_ROWS, 0);
+      renderer.state.unbindTexture();
+    }
+    await finishDraw(renderer, signal, startup);
+    progress();
   }
 }
 
@@ -119,9 +154,15 @@ export function apartmentImages(textures, url, normals = new Set()) {
         if (startup) await startup.checkpoint(signal);
         signal.throwIfAborted();
         const blue = depth.get(map);
-        if (blue) await split(bitmap, map, blue, scratch);
-        else put(renderer, map, bitmap);
-        progress();
+        // Oversized images still need Three's device-specific size handling.
+        if (map.colorSpace === SRGBColorSpace && bitmap.width * bitmap.height > stripPixels &&
+            Math.max(bitmap.width, bitmap.height) <= renderer.capabilities.maxTextureSize) {
+          await uploadStrips(renderer, map, bitmap, signal, progress, startup);
+        } else {
+          if (blue) await split(bitmap, map, blue, scratch);
+          else put(renderer, map, bitmap);
+          progress();
+        }
         if (++count % 8 === 0) loadingStep(`Applying textures · ${count} / ${entries.length}`);
       } finally {
         bitmap.close();
@@ -184,7 +225,7 @@ export async function finishDraw(renderer, signal, startup) {
 // may publish a frame or unlock the pause menu. Exit remains available.
 export function watchGraphics(renderer, pause, draw, release, startup) {
   const canvas = renderer.domElement;
-  let controller, deadline, ready = false;
+  let controller, deadline, ready = false, waiting = false, losses = 0;
   return new Promise((resolve, reject) => {
     function exit() {
       fail(startup.signal.reason);
@@ -200,6 +241,9 @@ export function watchGraphics(renderer, pause, draw, release, startup) {
     }
     function lost(event) {
       event?.preventDefault();
+      // isContextLost() can report a reset before its event is dispatched.
+      if (waiting) return;
+      waiting = true;
       deadline?.stop();
       controller?.abort();
       pause?.recover(true);
@@ -208,10 +252,14 @@ export function watchGraphics(renderer, pause, draw, release, startup) {
       // forget texture handles before a subsequent Undo can delete them.
       release();
       renderer.properties.dispose();
+      // Repeated resets used to restart both deadlines indefinitely. Allow
+      // one interrupted recovery to restart, without looping on a bad device.
+      if (++losses > 2) return fail(new Error('Graphics lost repeatedly during recovery'));
       // Browsers can decline to restore a lost context altogether.
       deadline = idleTimer(30_000, () => fail(new Error('Graphics did not recover')), startup);
     }
     async function rebuild() {
+      waiting = false;
       deadline?.stop();
       controller?.abort();
       deadline = idleTimer(120_000, () => fail(new Error('Graphics setup timed out')), startup);
@@ -222,15 +270,20 @@ export function watchGraphics(renderer, pause, draw, release, startup) {
         // still time out. Each draw keeps its own context's timer.
         if (startup) await startup.checkpoint(signal);
         if (signal.aborted) return;
+        if (losses) loadingStep('Rebuilding the room…');
         await draw(signal, ready, deadline.touch);
         if (startup) await startup.checkpoint(signal);
-        if (signal.aborted || renderer.getContext().isContextLost()) return;
+        if (signal.aborted) return;
+        if (renderer.getContext().isContextLost()) return lost();
         deadline.stop();
+        losses = 0;
         ready = true;
         pause?.recover(false);
         resolve();
       } catch (error) {
-        if (!signal.aborted && !renderer.getContext().isContextLost()) fail(error);
+        if (signal.aborted) return;
+        if (renderer.getContext().isContextLost()) lost();
+        else fail(error);
       }
     }
     if (startup?.signal.aborted) return exit();

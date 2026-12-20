@@ -336,15 +336,21 @@ def switch_radio(page, key, genre):
     return song
 
 
+WARP = ['--enable-gpu', '--use-angle=d3d11-warp', '--ignore-gpu-blocklist']
+
+
 def check_graphics_fallback(pw, url):
     """Real browser processes, no renderer spoofing or synthetic GL errors."""
-    for name, args, warning in [
+    cases = [
         ('no WebGL', ['--disable-webgl'], 'WebGL 2'),
         ('no WebGL 2', ['--disable-webgl2'], 'WebGL 2'),
         ('software', ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'], 'software rendering'),
         ('no WebAssembly', ['--js-flags=--jitless'], 'WebAssembly'),
-    ]:
-        browser = pw.chromium.launch(channel='chromium', args=args)
+    ]
+    if sys.platform == 'win32':
+        cases.append(('WARP', WARP, 'software rendering'))
+    for name, args, warning in cases:
+        browser = pw.chromium.launch(channel='chrome' if sys.platform == 'win32' else 'chromium', args=args)
         try:
             page = browser.new_page(service_workers='block')
             errors, requests = [], []
@@ -385,6 +391,39 @@ def check_graphics_fallback(pw, url):
             print(f'Chromium: {name}, static menu {cores:.2f} cores, no room downloads or capture', flush=True)
         finally:
             browser.close()
+
+
+def check_recovery(page):
+    """A graphics reset must not spend an undo step or resume play on its own."""
+    page.keyboard.press('Escape')
+    page.locator('#pause-menu[open]').wait_for()
+    page.clock.resume()
+    before = page.evaluate('__rage()')
+    extension = page.evaluate_handle('''() => {
+        const gl = document.querySelector('figure canvas').getContext('webgl2');
+        const ext = gl.getExtension('WEBGL_lose_context');
+        ext.loseContext();
+        return ext;
+    }''')
+    progress = page.locator('#graphics-progress')
+    progress.wait_for()
+    page.keyboard.press('Enter')
+    page.keyboard.press('Escape')
+    require(page.locator('#resume').is_disabled() and page.locator('#menu').is_visible()
+            and page.locator('#menu').is_enabled() and page.locator('#undo').is_hidden()
+            and page.locator('#clear').is_hidden() and progress.inner_text(),
+            'The lost context left a live game action or stranded Exit')
+    extension.evaluate('ext => ext.restoreContext()')
+    page.locator('#pause-menu[open] #resume:enabled').wait_for(timeout=60_000 if sys.platform == 'darwin' else 300_000)
+    after = page.evaluate('__rage()')
+    require(after['state'] == 'paused' and not after['memory']['recovering'] and progress.is_hidden()
+            and before['hits'] == after['hits'] and before['undo'] == after['undo'] > 0
+            and after['memory']['paintBytes'] == before['memory']['paintBytes'] > 0
+            and page.locator('#undo').is_enabled() and not page.evaluate('!!document.pointerLockElement'),
+            'Restoring graphics lost paint, changed undo history or captured input')
+    page.locator('#resume').click()
+    page.locator('#game[data-state="running"]').wait_for()
+    print('Chromium: graphics restored, paint and undo preserved, explicit Resume OK', flush=True)
 
 
 def check_shutdown(browser, url, options):
@@ -472,17 +511,94 @@ def check_stalled_start(browser, url, options):
         page.close()
 
 
+def observe_startup(page):
+    """Record actual loading progress even if the driver never returns a frame."""
+    def report(msg):
+        if msg.text.startswith('Room: ') or msg.type == 'error' or (
+            msg.type == 'warning' and ('WebGL' in msg.text or 'GPU' in msg.text)
+        ):
+            print(msg.text[:400], flush=True)
+
+    page.on('console', report)
+    page.on('pageerror', lambda e: print(f'Browser error: {str(e)[:400]}', flush=True))
+    page.evaluate('''() => {
+        const game = document.querySelector('#game');
+        const alert = document.querySelector('#graphics-error');
+        const glCanvas = game.querySelector('figure canvas');
+        // Report native calls, not poll iterations. A long shader compile and
+        // a stuck draw would otherwise both look like a generic test timeout.
+        const api = WebGL2RenderingContext.prototype;
+        const calls = { linkProgram: api.linkProgram, fenceSync: api.fenceSync, useProgram: api.useProgram };
+        const linked = new WeakMap(), firstUse = new Set();
+        let links = 0, fences = 0, batch = [];
+        api.linkProgram = function(program) {
+            const value = calls.linkProgram.call(this, program);
+            if (this.canvas === glCanvas) {
+                linked.set(program, ++links);
+                if (links === 1 || links % 8 === 0) console.info(`Room: linkProgram ${links}`);
+            }
+            return value;
+        };
+        api.useProgram = function(program) {
+            const id = linked.get(program);
+            if (id && !firstUse.has(id)) {
+                firstUse.add(id);
+                batch.push(id);
+            }
+            return calls.useProgram.call(this, program);
+        };
+        api.fenceSync = function(...args) {
+            const value = Reflect.apply(calls.fenceSync, this, args);
+            if (this.canvas === glCanvas) {
+                ++fences;
+                if (batch.length || fences === 1 || fences % 8 === 0)
+                    console.info(`Room: fenceSync ${fences}, first use: ${batch.join(',') || 'none'}`);
+                batch.length = 0;
+            }
+            return value;
+        };
+        for (const name of ['webglcontextlost', 'webglcontextrestored'])
+            glCanvas.addEventListener(name, e => console.info(`Room: ${name} ${e.statusMessage || ''}`));
+        let previous;
+        function report() {
+            const stage = game.hasAttribute('data-recovering') ? '#graphics-progress' : '#start .room-step';
+            const text = alert.open ? alert.innerText : game.querySelector(stage)?.textContent || '';
+            const label = `${game.dataset.state} ${text.split(' · ')[0]} (${document.visibilityState})`;
+            if (previous !== label) console.info('Room: ' + label);
+            previous = label;
+            if (game.dataset.state === 'running') {
+                Object.assign(api, calls);
+                progress.disconnect();
+                document.removeEventListener('visibilitychange', report);
+            }
+        }
+        const progress = new MutationObserver(report);
+        for (const el of [game, alert]) progress.observe(el, {
+            attributes: true, attributeFilter: ['data-state', 'data-recovering', 'open'], childList: true, subtree: true
+        });
+        document.addEventListener('visibilitychange', report);
+    }''')
+
+
 def smoke(root, packed_parts, screenshot):
     from playwright.sync_api import sync_playwright
-    with PreviewServer(('127.0.0.1', 0), lambda *args: Handler(*args, directory=root)) as server, sync_playwright() as pw:
+    with (PreviewServer(('127.0.0.1', 0), lambda *args: Handler(*args, directory=root)) as server,
+          sync_playwright() as pw, tempfile.TemporaryDirectory() as diagnostics):
         threading.Thread(target=server.serve_forever, daemon=True).start()
         url = f'http://127.0.0.1:{server.server_port}/{SLUG}/'
         check_graphics_fallback(pw, url)
-        software_gl = sys.platform == 'linux' and os.environ.get('LIBGL_ALWAYS_SOFTWARE') == '1'
+        software_gl = sys.platform == 'win32' or (sys.platform == 'linux' and os.environ.get('LIBGL_ALWAYS_SOFTWARE') == '1')
         options = '?qa=1' if sys.platform == 'darwin' else '?qa=1&software=1'
         limit = '--max-active-webgl-contexts=1'
         if sys.platform == 'darwin':
             browser = pw.chromium.launch(channel='chromium', args=[limit, '--use-angle=metal', '--enable-gpu'])
+        elif sys.platform == 'win32':
+            # Only the loopback URL can run the game on WARP. Verify the actual
+            # driver below so a silent SwiftShader fallback cannot pass this job.
+            log = Path(diagnostics) / 'chrome.log'
+            browser = pw.chromium.launch(channel='chrome', args=[
+                limit, *WARP, '--enable-logging', f'--log-file={log}',
+            ])
         elif software_gl:
             # Xvfb + Mesa uses llvmpipe rather than the headless shell's
             # SwiftShader. Keep the full game resolution, materials and shadows.
@@ -548,16 +664,18 @@ def smoke(root, packed_parts, screenshot):
             page.goto(url + options + '#legacy')
             page.keyboard.press('ArrowRight')
             check_title(page)
+            observe_startup(page)
             page.locator('#quick-play').click()
             # Keep shader and GPU waits on a running clock until the first render.
-            ready = page.locator('#game:is([data-state="running"], [data-state="failed"], [data-state="paused"])')
-            ready.wait_for(timeout=300_000 if sys.platform == 'linux' else 60_000)
+            ready = page.locator('#game:is([data-state="running"], [data-state="failed"], [data-state="paused"]), '
+                                 '#graphics-error[open]')
+            ready.wait_for(timeout=60_000 if sys.platform == 'darwin' else 300_000)
             require(not errors and page.locator('#game').get_attribute('data-state') == 'running',
                     f'Failed to start: {errors[:5]}')
             now = datetime.fromtimestamp(page.evaluate('Date.now()') / 1000, timezone.utc)
             page.clock.pause_at(now + timedelta(seconds=5))
             if software_gl:
-                # The stepped frames can queue behind Mesa's software renderer.
+                # The stepped frames can queue behind a software renderer.
                 # Keep real clicks and wait for the compositor's stability check.
                 page.set_default_timeout(120_000)
             exercise_room(page, packed_parts, screenshot)
@@ -568,7 +686,12 @@ def smoke(root, packed_parts, screenshot):
                 return gl.getParameter(info ? info.UNMASKED_RENDERER_WEBGL : gl.RENDERER);
             }''')
             require(renderer, 'Lost WebGL context')
+            require(page.evaluate("document.querySelector('figure canvas').getContext('webgl2').getError()") == 0,
+                    'WebGL error after room loading and play')
             print(f'WebGL: {renderer}', flush=True)
+            if sys.platform == 'win32':
+                require('Direct3D11' in renderer and ('Microsoft Basic Render Driver' in renderer or 'WARP' in renderer),
+                        'Expected the Direct3D 11 WARP driver, not another ANGLE backend')
             # A number key switches stations without opening the tool wheel.
             current = page.evaluate('__rage().radio')
             song = switch_radio(page, 'r', 'spray')
@@ -577,6 +700,9 @@ def smoke(root, packed_parts, screenshot):
                     'R did not announce the next spray track')
             switch_radio(page, '1', 'drill')
             require(not title.is_visible(), 'A spray track remained on screen after switching to the axe')
+            check_recovery(page)
+            require(page.evaluate("document.querySelector('figure canvas').getContext('webgl2').getError()") == 0,
+                    'WebGL error after context recovery')
             page.keyboard.press('Escape')
             page.locator('#menu').click()
             page.locator('#quick-play').wait_for()
@@ -589,6 +715,14 @@ def smoke(root, packed_parts, screenshot):
         finally:
             if browser.is_connected():
                 browser.close()
+            if sys.platform == 'win32' and log.is_file():
+                # The browser console reports E_FAIL, not the underlying
+                # D3D compiler diagnostic. Never publish the Chrome log.
+                with log.open(encoding='utf-8', errors='replace') as stream:
+                    for line in stream:
+                        error = re.search(r'error X[0-9]{4}: .*', line)
+                        if error:
+                            print('D3D compiler:', error.group()[:300], flush=True)
             server.shutdown()
 
 
@@ -596,12 +730,17 @@ def check(screenshot=None, previous=None):
     site = Path(__file__).resolve().parents[1] / 'dist'
     packed_parts = validate(site)
     if previous is not None:
-        # Exact asset trees served with the two menus, pinned to the revisions in pages.yml.
+        # Exact asset trees served with earlier menus, pinned to the revisions in pages.yml.
+        keep_cached_assets(site, previous / '0.5.6/dist', '0696efc41186b9fd0662e95bd87343839e8b33957a120935714ea4f7bc888376')
         keep_cached_assets(site, previous / '0.5.5/dist', 'c6b57ce79be041644c39e3f790a93985928d1cd77600e314363ac6ea0f25b10c')
         keep_cached_assets(site, previous / '0.5.4/dist', '22b8c40fd7cbb791f6946fd2cf6faad40ab8a1d57ebe1882af9e61093527385f')
     # Expose only dist/ on loopback, at the same subpath as on GitHub Pages.
-    with tempfile.TemporaryDirectory() as root:
-        (Path(root) / SLUG).symlink_to(site, target_is_directory=True)
+    with tempfile.TemporaryDirectory(dir=site.parent if sys.platform == 'win32' else None) as root:
+        if sys.platform == 'win32':
+            # Windows may not permit directory symlinks on a standard account.
+            shutil.copytree(site, Path(root) / SLUG, copy_function=os.link)
+        else:
+            (Path(root) / SLUG).symlink_to(site, target_is_directory=True)
         smoke(root, packed_parts, screenshot)
 
 

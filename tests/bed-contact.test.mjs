@@ -32,7 +32,7 @@ async function bed() {
     p.mesh.userData.part = p;
     regions[p.id - 1] = { rect: [0, 0, 1600, 1000] };
   }
-  const cloth = createTextiles(parts),
+  const cloth = await createTextiles(parts),
     { drapes } = cloth,
     camera = new T.PerspectiveCamera(60, 1, 0.02, 10),
     picker = createPicker({ parts, selected: parts.map((p) => p.mesh), scenery: true,

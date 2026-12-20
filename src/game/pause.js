@@ -23,6 +23,8 @@ export function createPause(game) {
   const dialog = q('#pause-menu'),
     canvas = q('canvas'),
     title = q('#pause-title'),
+    progress = q('#graphics-progress'),
+    resumeButton = q('#resume'),
     message = q('#pause-msg'),
     fullscreen = q('#pause-fullscreen');
   const listeners = new Set();
@@ -48,7 +50,7 @@ export function createPause(game) {
       } else await request.call(root);
       syncFullscreen();
     } catch {
-      if (paused && !failed) {
+      if (paused && !failed && !recovering) {
         message.textContent = 'Fullscreen is unavailable in this window.';
         message.hidden = false;
       }
@@ -66,12 +68,15 @@ export function createPause(game) {
   function open() {
     if (document.pointerLockElement) document.exitPointerLock();
     if (!dialog.open) dialog.showModal();
-    q(failed || recovering ? '#menu' : '#resume').focus();
+    // Enter may still be held from a strike. Never focus Exit during a reset.
+    if (recovering) title.focus();
+    else if (failed) q('#menu').focus();
+    else resumeButton.focus();
   }
   function pause() {
     if (paused || failed) return;
     paused = true;
-    title.textContent = loaded ? 'Paused' : 'Loading paused';
+    if (!recovering) title.textContent = loaded ? 'Paused' : 'Loading paused';
     open();
     emit();
   }
@@ -140,7 +145,13 @@ export function createPause(game) {
     if (document.hidden) pause();
   });
   q('#pause').onclick = pause;
-  q('#resume').onclick = () => resume(true);
+  resumeButton.onclick = () => resume(true);
+
+  function setRecovery(active) {
+    recovering = active;
+    game.toggleAttribute('data-recovering', active);
+    resumeButton.disabled = active;
+  }
 
   return {
     get state() {
@@ -156,16 +167,15 @@ export function createPause(game) {
       return recovering;
     },
     recover(active) {
-      if (failed || recovering === active) return;
-      recovering = active;
-      for (const button of dialog.querySelectorAll('#resume, #undo, #clear, #pause-fullscreen'))
-        button.inert = active;
-      message.hidden = !active;
-      if (active) {
-        message.textContent = 'Restoring graphics…';
-        if (!paused) return pause();
-        q('#menu').focus();
-      } else q('#resume').focus();
+      if (failed) return;
+      if (active) progress.textContent = 'Waiting for the browser to reconnect…';
+      if (recovering === active) return;
+      setRecovery(active);
+      message.hidden = true;
+      title.textContent = active ? 'Restoring graphics' : 'Graphics restored';
+      if (!paused) return pause();
+      if (active) title.focus();
+      else if (document.activeElement === title) resumeButton.focus();
       emit(true);
     },
     start() {
@@ -177,7 +187,8 @@ export function createPause(game) {
     fail(text) {
       if (failed) return;
       failed = paused = true;
-      title.textContent = 'Room unavailable';
+      title.textContent = recovering ? 'Graphics unavailable' : 'Room unavailable';
+      if (recovering) setRecovery(false);
       message.textContent = text;
       message.hidden = false;
       open();

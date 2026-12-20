@@ -89,14 +89,14 @@ function advanceCloth(cloth, steps, target) {
   cloth.tick(steps / 60);
 }
 
-test('one corner lifts first, the hem follows, then the blanket slides off and folds on the floor', () => {
+test('one corner lifts first, the hem follows, then the blanket slides off and folds on the floor', async () => {
   const p = blanket(),
     g = p.mesh.geometry,
     fringe = panel('cloth', 'fringe', 2);
   fringe.parent = 1;
   fringe.center = new T.Vector3(0.3, 0.51, 0.3);
   fringe.box.setFromCenterAndSize(fringe.center, new T.Vector3(0.01, 0.04, 0.01));
-  const cloth = createTextiles([p, fringe, ledge()]),
+  const cloth = await createTextiles([p, fringe, ledge()]),
     target = new T.Vector3(1.5, 1.05, 0.3);
   assert.ok(cloth.drapes.grab(p, { localPoint: fringe.center }));
   advanceCloth(cloth, 5, target);
@@ -121,7 +121,7 @@ test('one corner lifts first, the hem follows, then the blanket slides off and f
   for (let i = 0; i < pose.length; i++) assert.ok(Math.abs(pos.array[i] - pose[i]) < 1e-5);
 });
 
-test('a settled knit wakes on contact and clears a quilt ridge between knots through a lift', () => {
+test('a settled knit wakes on contact and clears a quilt ridge between knots through a lift', async () => {
   const duvet = blanket('duvet', 0.6, 0.52),
     knit = blanket('bedding', 0.615, 0.605);
   const g = duvet.mesh.geometry,
@@ -132,7 +132,7 @@ test('a settled knit wakes on contact and clears a quilt ridge between knots thr
     }
   g.computeBoundingBox();
   duvet.box.copy(g.boundingBox);
-  const cloth = createTextiles([duvet, knit, ledge()]),
+  const cloth = await createTextiles([duvet, knit, ledge()]),
     hand = new T.Vector3(0, 0.56, 0);
   const ray = new T.Raycaster(new T.Vector3(0.03, 2, 0.03), new T.Vector3(0, -1, 0));
   const surface = (p) => ray.intersectObject(p.mesh)[0].point.y;
@@ -166,12 +166,12 @@ test('a settled knit wakes on contact and clears a quilt ridge between knots thr
   assert.ok(surface(knit) > surface(duvet) && surface(knit) < 0.69);
 });
 
-test('a struck throw cannot bury its lower face in the seat between knots, but clears the lip when pulled', () => {
+test('a struck throw cannot bury its lower face in the seat between knots, but clears the lip when pulled', async () => {
   const throwPart = blanket(),
     base = ledge(),
     g = throwPart.mesh.geometry;
   throwPart.study = 'throw';
-  const cloth = createTextiles([throwPart, base]);
+  const cloth = await createTextiles([throwPart, base]);
   const h = contact(throwPart);
   h.localPoint.set(0.027, 0.53, 0.027);
   cloth.hit(throwPart, h, 0);
@@ -186,10 +186,10 @@ test('a struck throw cannot bury its lower face in the seat between knots, but c
   cloth.drapes.release();
 });
 
-test('a blanket falls only when its actual support breaks, and replay restores the moving shape', () => {
+test('a blanket falls only when its actual support breaks, and replay restores the moving shape', async () => {
   const p = blanket(),
     support = ledge(),
-    cloth = createTextiles([p, support]);
+    cloth = await createTextiles([p, support]);
   cloth.drapes.lostSupport(new Set([ledge()]));
   assert.equal(cloth.drapes.awake, false);
   support.loose = true;
@@ -207,12 +207,12 @@ test('a blanket falls only when its actual support breaks, and replay restores t
   assert.ok(p.mesh.geometry.boundingBox.max.y < 0.05);
 });
 
-test('duvet deflects locally, sends a delayed wave through the cover, rebounds and rewinds to rest', () => {
+test('duvet deflects locally, sends a delayed wave through the cover, rebounds and rewinds to rest', async () => {
   const quilt = panel('cloth', 'duvet', 1),
     cover = panel('cloth', 'bedding', 2, 1.02),
     far = panel('cloth', 'throw', 3);
   far.parent = 14;
-  const cloth = createTextiles([quilt, cover, far]),
+  const cloth = await createTextiles([quilt, cover, far]),
     h = contact(quilt);
   cloth.hit(quilt, h, 1);
   cloth.tick(1.08);
@@ -233,9 +233,9 @@ test('duvet deflects locally, sends a delayed wave through the cover, rebounds a
   assert.equal(height(quilt), settled);
 });
 
-test('floor cloth cannot sink out of sight after the wave or on replay', () => {
+test('floor cloth cannot sink out of sight after the wave or on replay', async () => {
   const rug = panel('cloth', 'rug', 1, 0.012),
-    cloth = createTextiles([rug]),
+    cloth = await createTextiles([rug]),
     h = contact(rug);
   h.seam.origin.y = 0.012;
   cloth.hit(rug, h, 0);
@@ -251,10 +251,10 @@ test('floor cloth cannot sink out of sight after the wave or on replay', () => {
   assert.equal(height(rug), settled);
 });
 
-test('replay keeps the cloth layers linked at contact even when the supporting chair has moved', () => {
+test('replay keeps the cloth layers linked at contact even when the supporting chair has moved', async () => {
   const upper = panel('cloth', 'garment', 1),
     lower = panel('cloth', 'garment', 2, 0.98);
-  const cloth = createTextiles([upper, lower]),
+  const cloth = await createTextiles([upper, lower]),
     h = contact(upper);
   cloth.hit(upper, h, 0);
   cloth.tick(2);
@@ -267,13 +267,13 @@ test('replay keeps the cloth layers linked at contact even when the supporting c
   assert.equal(height(lower), dent);
 });
 
-test('a hard blow slips both hanging layers onto their own seat, including after rewind', () => {
+test('a hard blow slips both hanging layers onto their own seat, including after rewind', async () => {
   const seat = panel('chair', 'seat', 12, 0.45),
     shirt = panel('cloth', 'garment', 1);
   const second = panel('cloth', 'garment', 2, 0.98),
     other = panel('cloth', 'garment', 3);
   other.parent = 20;
-  const cloth = createTextiles([seat, shirt, second, other]),
+  const cloth = await createTextiles([seat, shirt, second, other]),
     h = { ...contact(shirt), tool: 'mallet' };
   cloth.hit(shirt, h, 0);
   cloth.tick(0.14);
@@ -310,7 +310,7 @@ test('a chair seat stays upholstered and a bed loses its mattress only with the 
   }
 });
 
-test('only the open pane lifts its own curtain, from the middle down, and undo preserves the wave phase', () => {
+test('only the open pane lifts its own curtain, from the middle down, and undo preserves the wave phase', async () => {
   const curtain = panel('cloth', 'curtain', 1),
     g = curtain.mesh.geometry;
   g.rotateZ(Math.PI / 2);
@@ -319,7 +319,7 @@ test('only the open pane lifts its own curtain, from the middle down, and undo p
   curtain.center = curtain.box.getCenter(new T.Vector3());
   const pane = { role: 'window', size: new T.Vector3(0.01, 1, 0.8), center: new T.Vector3(-1.2, 0, 0) };
   const distant = { ...pane, center: new T.Vector3(-1.2, 0, 3), loose: true };
-  const cloth = createTextiles([curtain, pane, distant]);
+  const cloth = await createTextiles([curtain, pane, distant]);
   const advance = (n) => {
     for (let i = 0; i < n; i++) cloth.drapes.step();
     cloth.tick(0);
@@ -353,14 +353,14 @@ test('only the open pane lifts its own curtain, from the middle down, and undo p
   assert.equal(x(center), -1);
 });
 
-test('ripped cloth retains its texture at surviving stitches; only stuffed panels expose solid fill', () => {
+test('ripped cloth retains its texture at surviving stitches; only stuffed panels expose solid fill', async () => {
   for (const [profile, role] of [
     ['cloth', 'garment'],
     ['cloth', 'duvet'],
     ['sofa', 'seat'],
   ]) {
     const p = panel(profile, role, 1),
-      cloth = createTextiles([p]),
+      cloth = await createTextiles([p]),
       history = [];
     const skin = p.mesh.material,
       texture = (skin.map = new T.Texture()),
@@ -404,9 +404,9 @@ test('ripped cloth retains its texture at surviving stitches; only stuffed panel
   }
 });
 
-test('a nearby sofa hit widens one seam, a remote one starts afresh and neither ejects a cushion', () => {
+test('a nearby sofa hit widens one seam, a remote one starts afresh and neither ejects a cushion', async () => {
   const seat = panel('sofa', 'seat', 1),
-    cloth = createTextiles([seat]),
+    cloth = await createTextiles([seat]),
     history = [];
   const joints = createJoints(new Map([[1, [seat]]]));
   for (let i = 0; i < 8; i++) {
@@ -426,10 +426,10 @@ test('a nearby sofa hit widens one seam, a remote one starts afresh and neither 
   assert.equal(seat.mesh.children.length, 0);
 });
 
-test('a real hole lets the next ray reach the duvet, undo restores the cover and its original pick coordinates', () => {
+test('a real hole lets the next ray reach the duvet, undo restores the cover and its original pick coordinates', async () => {
   const top = panel('cloth', 'bedding', 1),
     bottom = panel('cloth', 'duvet', 2, 0.85);
-  const cloth = createTextiles([top, bottom]);
+  const cloth = await createTextiles([top, bottom]);
   const camera = new T.PerspectiveCamera(60, 1, 0.02, 10);
   camera.position.set(0, 2, 0);
   camera.rotation.x = -Math.PI / 2;
@@ -497,7 +497,7 @@ function strike(cloth, p, point, tool, history, time) {
 }
 
 for (const kind of ['throw', 'seat', 'rug'])
-  test(`${kind}: tool openings cut the picked skin and rewind`, () => {
+  test(`${kind}: tool openings cut the picked skin and rewind`, async () => {
     const p =
       kind === 'throw' ? blanket('throw', 1, 0.99) : panel(kind === 'seat' ? 'chair' : 'cloth', kind, 1);
     if (kind === 'seat') {
@@ -509,7 +509,7 @@ for (const kind of ['throw', 'seat', 'rug'])
     }
     p.study = kind === 'seat' ? 'chair' : kind;
     p.mesh.material.side = T.DoubleSide;
-    const cloth = createTextiles([p]),
+    const cloth = await createTextiles([p]),
       pick = textilePick(p);
     if (kind === 'throw') assert.ok(p.drape);
     const start = pick().localPoint;
@@ -528,7 +528,7 @@ for (const kind of ['throw', 'seat', 'rug'])
     }
   });
 
-test('a held oblique pass opens the cover, down and full mattress depth; undo keeps the first moving rip', () => {
+test('a held oblique pass opens the cover, down and full mattress depth; undo keeps the first moving rip', async () => {
   const cover = blanket('bedding', 0.84, 0.83),
     duvet = blanket('duvet', 0.81, 0.68);
   const mattress = panel('bed', 'mattress', 3),
@@ -545,7 +545,7 @@ test('a held oblique pass opens the cover, down and full mattress depth; undo ke
   duvet.study = 'duvet';
   const layers = [cover, duvet, mattress];
   for (const p of layers) p.mesh.material.side = T.DoubleSide;
-  const cloth = createTextiles(layers),
+  const cloth = await createTextiles(layers),
     history = [];
   const camera = new T.PerspectiveCamera(60, 1, 0.02, 10);
   camera.position.set(0.007, 1.74, -0.917);
@@ -601,12 +601,12 @@ test('a held oblique pass opens the cover, down and full mattress depth; undo ke
   assert.equal(pick().role, 'bedding');
 });
 
-test('a chainsaw rolls the printed cover back in a wide channel and can open a second one beside it', () => {
+test('a chainsaw rolls the printed cover back in a wide channel and can open a second one beside it', async () => {
   const cover = panel('cloth', 'bedding', 1),
     history = [];
   const skin = cover.mesh.material,
     print = (skin.map = new T.Texture());
-  const cloth = createTextiles([cover]),
+  const cloth = await createTextiles([cover]),
     pick = textilePick(cover);
   const first = strike(cloth, cover, pick(), 'saw', history, 0);
   assert.ok(!pick(0.31) && !pick(-0.31) && !pick(0, 0.103) && !pick(0, -0.103));
@@ -625,7 +625,7 @@ test('a chainsaw rolls the printed cover back in a wide channel and can open a s
   assert.ok(!pick() && pick(0, 0.32));
 });
 
-test('a bit narrower than a coarse fold still pierces the face under the reticle', () => {
+test('a bit narrower than a coarse fold still pierces the face under the reticle', async () => {
   const p = panel('cloth', 'foldedTowel', 1);
   const g = (p.mesh.geometry = new T.PlaneGeometry(0.36, 0.36, 4, 4)
     .rotateX(-Math.PI / 2)
@@ -635,7 +635,7 @@ test('a bit narrower than a coarse fold still pierces the face under the reticle
   p.box.copy(g.boundingBox);
   p.box.getSize(p.size);
   p.study = 'folded-towels';
-  const cloth = createTextiles([p]),
+  const cloth = await createTextiles([p]),
     pick = textilePick(p);
   strike(cloth, p, pick(0.008, 0.011), 'drill', [], 0);
   assert.ok(!pick(0.008, 0.011) && pick(-0.04, -0.04));
@@ -643,12 +643,12 @@ test('a bit narrower than a coarse fold still pierces the face under the reticle
   assert.ok(pick(0.008, 0.011));
 });
 
-test('another saw cycle caught on the lip extends the same cut through both skins', () => {
+test('another saw cycle caught on the lip extends the same cut through both skins', async () => {
   const p = blanket('throw', 1, 0.99),
     history = [];
   p.study = 'throw';
   p.mesh.material.side = T.DoubleSide;
-  const cloth = createTextiles([p]),
+  const cloth = await createTextiles([p]),
     pick = textilePick(p);
   strike(cloth, p, pick(), 'saw', history, 0);
   assert.ok(pick(0.155, 0));
@@ -657,9 +657,9 @@ test('another saw cycle caught on the lip extends the same cut through both skin
   assert.ok(!pick(0.155, 0));
 });
 
-test('parallel tracks across the rug follow the incoming bar and leave the uncut strip between them', () => {
+test('parallel tracks across the rug follow the incoming bar and leave the uncut strip between them', async () => {
   const p = panel('cloth', 'rug', 1),
-    cloth = createTextiles([p]),
+    cloth = await createTextiles([p]),
     pick = textilePick(p),
     history = [];
   const pass = (x, time) =>
@@ -670,9 +670,9 @@ test('parallel tracks across the rug follow the incoming bar and leave the uncut
   assert.ok(!pick(0, 0.11) && !pick(0.09, 0.11) && pick(0.045, 0));
 });
 
-test('a new bore beside a saw cut preserves the slit; replay removes only the later damage', () => {
+test('a new bore beside a saw cut preserves the slit; replay removes only the later damage', async () => {
   const p = panel('cloth', 'rug', 1),
-    cloth = createTextiles([p]),
+    cloth = await createTextiles([p]),
     pick = textilePick(p),
     history = [];
   const saw = strike(cloth, p, pick(), 'saw', history, 0);
@@ -708,7 +708,22 @@ function articlePanel(study, role, id, y, width = 0.32, depth = 0.24) {
   return p;
 }
 
-test('a sparse upholstered chair compresses at the centre; torn foam and the supporting plank fail separately', () => {
+test('exit while preparing cloth stops before the next article is attached', async () => {
+  const first = articlePanel('dishrag', 'dishRag', 1, 1);
+  const next = articlePanel('curtain', 'curtain', 2, 1);
+  const exit = new AbortController();
+  const startup = {
+    checkpoint() {
+      if (first.drape) exit.abort();
+      exit.signal.throwIfAborted();
+    },
+  };
+  await assert.rejects(createTextiles([first, next], startup), { name: 'AbortError' });
+  assert.ok(first.drape);
+  assert.ok(!next.drape);
+});
+
+test('a sparse upholstered chair compresses at the centre; torn foam and the supporting plank fail separately', async () => {
   const pad = panel('chair', 'seat', 12, 0.465),
     wood = { ...pad, kind: 'wood', weave: undefined, index: 13, study: 'chair' };
   const g = (pad.mesh.geometry = new T.BoxGeometry(0.447, 0.029, 0.431).translate(0, 0.45, 0));
@@ -720,7 +735,7 @@ test('a sparse upholstered chair compresses at the centre; torn foam and the sup
   pad.center = pad.box.getCenter(new T.Vector3());
   pad.parent = wood.parent = undefined;
   const joints = createJoints(new Map([[12, [wood, pad]]])),
-    cloth = createTextiles([pad, wood]);
+    cloth = await createTextiles([pad, wood]);
   const ray = new T.Raycaster(new T.Vector3(0, 0.6, 0), new T.Vector3(0, -1, 0));
   const top = () => ray.intersectObject(pad.mesh, false)[0].point.y;
   const initial = top(),
@@ -804,7 +819,7 @@ test('a pull through either face of a stationary thin back stops at that face, b
   for (let i = 0; i <= 20; i++) assert.ok(!back.box.containsPoint(p.lerpVectors(a.p, b.p, i / 20)));
 });
 
-test('a moving chair carries both patterns only at contact; no invisible seat remains after loss of both layers', () => {
+test('a moving chair carries both patterns only at contact; no invisible seat remains after loss of both layers', async () => {
   const pad = ledge(),
     wood = ledge();
   Object.assign(pad, { kind: 'fabric', fit: new T.Matrix4() });
@@ -812,7 +827,7 @@ test('a moving chair carries both patterns only at contact; no invisible seat re
   wood.box.max.y = 0.49;
   const denim = articlePanel('jeans', 'garment', 1, 0.533),
     poplin = articlePanel('shirt', 'garment', 2, 0.545);
-  const cloth = createTextiles([pad, wood, denim, poplin]);
+  const cloth = await createTextiles([pad, wood, denim, poplin]);
   cloth.shake(12, 0, { nx: 0, nz: 0 });
   for (let i = 1; i <= 24; i++) {
     pad.fit.makeTranslation(0.003 * i, 0, 0);
@@ -889,7 +904,7 @@ function apartmentParts(study, include = () => true) {
 test(
   'packed bed: one oblique channel through the cover, quilt and ticking leaves real slats visible',
   { skip: !existsSync(flat) && 'apartment not built' },
-  () => {
+  async () => {
     const { parts } = apartmentParts('duvet', (p) =>
       ['bedding', 'duvet', 'mattress', 'base'].includes(p.role),
     );
@@ -908,7 +923,7 @@ test(
       regions[p.id - 1] = { rect: [0, 0, 100, 100] };
       meshes.push(p.mesh);
     }
-    const cloth = createTextiles(parts),
+    const cloth = await createTextiles(parts),
       history = [];
     const picker = createPicker(
       {
@@ -962,13 +977,13 @@ test(
 test(
   'packed jeans and shirt straddle the raked back, follow a moving seat, then fall free and rewind',
   { skip: !existsSync(flat) && 'apartment not built' },
-  () => {
+  async () => {
     const { parts, id } = apartmentParts('shirt');
     const clothes = parts.filter((p) => p.role === 'garment'),
       chair = parts.filter((p) => p.id === id);
     const pad = chair.find((p) => p.role === 'seat' && p.weave),
       back = chair.find((p) => p.role === 'back' && p.kind === 'wood');
-    const cloth = createTextiles(parts),
+    const cloth = await createTextiles(parts),
       point = new T.Vector3(),
       toSeat = new T.Matrix4(),
       toBack = new T.Matrix4();
@@ -1082,9 +1097,9 @@ test(
   },
 );
 
-test('terry threads part in sequence, replay keeps their moving ends and later hits do not restart the first tear', () => {
+test('terry threads part in sequence, replay keeps their moving ends and later hits do not restart the first tear', async () => {
   const p = articlePanel('facecloth', 'faceCloth', 1, 1, 0.8, 0.6);
-  const cloth = createTextiles([p]),
+  const cloth = await createTextiles([p]),
     hits = [];
   for (let i = 0; i < 2; i++) {
     const h = contact(p, 0, hits);
@@ -1122,7 +1137,7 @@ test('terry threads part in sequence, replay keeps their moving ends and later h
   assert.equal(tips(), 0);
 });
 
-test('sustained curtain tension peels hooks in succession; a release and undo restore only torn stitches', () => {
+test('sustained curtain tension peels hooks in succession; a release and undo restore only torn stitches', async () => {
   const p = articlePanel('curtain', 'curtain', 1, 1, 0.5, 1.5),
     g = p.mesh.geometry;
   g.translate(0, -1, 0)
@@ -1132,7 +1147,7 @@ test('sustained curtain tension peels hooks in succession; a release and undo re
   p.box.copy(g.boundingBox);
   p.box.getSize(p.size);
   p.box.getCenter(p.center);
-  const cloth = createTextiles([p]),
+  const cloth = await createTextiles([p]),
     target = new T.Vector3(0, 1, 2.2);
   assert.ok(cloth.drapes.grab(p, { localPoint: p.center }));
   advanceCloth(cloth, 6, target);
@@ -1152,9 +1167,9 @@ test('sustained curtain tension peels hooks in succession; a release and undo re
   assert.ok(g.boundingBox.max.y > 1.7);
 });
 
-test('the wet rag sheds water only once, and a folded towel does not join a seam on its next ply', () => {
+test('the wet rag sheds water only once, and a folded towel does not join a seam on its next ply', async () => {
   const p = articlePanel('dishrag', 'dishRag', 1, 1),
-    cloth = createTextiles([p]);
+    cloth = await createTextiles([p]);
   const a = contact(p),
     b = contact(p, 0.12, [a]);
   cloth.hit(p, a, 0);

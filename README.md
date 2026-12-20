@@ -30,6 +30,8 @@ The menu plays a 3.6 MB tour of the painted apartment. With reduced motion or so
 
 You can pause or exit while the room loads. Switching tabs pauses the game, including setup. Choose Resume to continue. Once the room opens, click inside it to capture the mouse. Esc releases it and never resumes the game.
 
+If the browser resets its graphics connection, keep the tab visible while the room rebuilds. When **Graphics restored** appears, choose **Resume**. Your paint, damage and undo history stay in place. You can still choose **Exit** during recovery.
+
 Both wheels keep the mouse captured. Release the key without moving to keep your selection. Press Esc to cancel and pause.
 
 Paint stays on the surface for the whole session, even after it falls out of the 16-action undo history. Breaking a painted object carries the paint onto its pieces. Restarting the room or leaving the game clears it.

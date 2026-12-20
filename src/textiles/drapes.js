@@ -420,7 +420,7 @@ function curtainVent(part, windows) {
   return { pane, part, skin, tick: 0, open: false };
 }
 
-export function createDrapes(parts, redraw) {
+export async function createDrapes(parts, redraw, startup) {
   const sheets = new Map(),
     obstacles = [],
     bounds = new T.Box3(),
@@ -443,8 +443,9 @@ export function createDrapes(parts, redraw) {
     }
     let sheet;
     if (p.weave) {
+      if (startup) await startup.checkpoint();
       if (roles.has(p.role) && p.mesh.geometry.attributes.uv?.getY(0) === 0) sheet = net(p);
-      if (!sheet && p.study && (roles.has(p.role) || loose.has(p.role))) sheet = article(p);
+      if (!sheet && p.study && (roles.has(p.role) || loose.has(p.role))) sheet = await article(p, startup);
     }
     if (sheet) {
       p.drape = true;
@@ -458,6 +459,7 @@ export function createDrapes(parts, redraw) {
   const all = [...sheets.values()],
     mattresses = new Map();
   for (const sheet of all) {
+    if (startup) await startup.checkpoint();
     const p = sheet.part;
     sheet.drag = sheet.article ? 1 - (sheet.pattern ? 0.015 : 0.036) / (p.motion?.tail ?? 1) : 0.99;
     sheet.range = sheet.article ? 0 : 0.025;
@@ -527,6 +529,7 @@ export function createDrapes(parts, redraw) {
         sheet.trim.push({ fringe, root, anchor: point.fromBufferAttribute(rest, root) });
       }
   }
+  if (startup) await startup.checkpoint();
   const solver = all.length ? clothSolver(all, obstacles.length, updateDeck) : null;
   const hand = new T.Vector3(),
     velocity = new T.Vector3(),

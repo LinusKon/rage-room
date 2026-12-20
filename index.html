@@ -72,7 +72,8 @@
       </button>
       <dialog id="pause-menu" class="pause" closedby="none" aria-labelledby="pause-title">
         <p id="world-name" class="pause-room">Room</p>
-        <h2 id="pause-title">Paused</h2>
+        <h2 id="pause-title" tabindex="-1" aria-live="polite">Paused</h2>
+        <p id="graphics-progress"></p>
         <p id="pause-msg" class="pause-msg" role="alert" hidden></p>
         <div class="pause-actions">
           <button id="resume" type="button" class="primary">Resume</button>
