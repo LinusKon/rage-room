@@ -1151,11 +1151,11 @@ function panel(p, drapes, fibreMaterial) {
   };
 }
 
-export function createTextiles(parts) {
+export async function createTextiles(parts, startup) {
   const panels = new Map(),
     active = new Set(),
     soft = parts.filter((p) => p?.weave);
-  const drapes = createDrapes(parts, redraw),
+  const drapes = await createDrapes(parts, redraw, startup),
     wet = new Set();
   const { snapshot, restore } = drapes;
   drapes.snapshot = () => {
@@ -1205,11 +1205,15 @@ export function createTextiles(parts) {
   // Even the first touch of the cover moves the mattress. Refine its skin
   // alongside the two-skin grids before uploading their vertex streams.
   for (const p of soft)
-    if (drapes.vertices(p) || p.role === 'mattress') panels.set(p, panel(p, drapes, fibreMaterial));
+    if (drapes.vertices(p) || p.role === 'mattress') {
+      if (startup) await startup.checkpoint();
+      panels.set(p, panel(p, drapes, fibreMaterial));
+    }
   // The authored pleats already dip into the cushion. Publish a fitted
   // query/render skin before the first hit, without changing pattern space.
   for (const p of soft)
     if (p.study === 'shirt' || p.study === 'jeans') {
+      if (startup) await startup.checkpoint();
       const cloth = redraw(p);
       cloth.draw(0);
       active.delete(cloth);

@@ -251,6 +251,68 @@ test('in-flight bitmap decodes wait for resume before uploading or requesting mo
   assert.equal(closed, textures.size);
 });
 
+test('an interrupted colour upload releases its bitmap; retry fills every row before sampling', async (t) => {
+  const { startup } = launchClock(t);
+  const maps = new Map([[1, 'srgb'], [2, 'srgb']]);
+  const images = apartmentImages(maps, (id) => id);
+  await images.fetch(async (id) => id);
+  const open = new Set(), rows = new Map();
+  globalThis.createImageBitmap = async (id) => {
+    const bitmap = { width: 2048, height: 1025, id, close: () => open.delete(bitmap) };
+    open.add(bitmap);
+    return bitmap;
+  };
+  t.after(() => { delete globalThis.createImageBitmap; });
+  let bound, skip = 0, interrupt = true;
+  const pass = new AbortController();
+  const gl = {
+    UNPACK_SKIP_ROWS: 3315,
+    pixelStorei(key, value) { if (key === this.UNPACK_SKIP_ROWS) skip = value; },
+    texSubImage2D(target, level, x, y, width, count, format, type, bitmap) {
+      assert.ok(open.has(bitmap));
+      assert.equal(bound, maps.get(bitmap.id));
+      assert.equal(width, bitmap.width);
+      assert.equal(y, skip);
+      const visits = rows.get(bound);
+      assert.ok(y + count <= visits.length);
+      for (let j = y; j < y + count; j++) visits[j]++;
+    },
+    generateMipmap() {
+      const visits = rows.get(bound);
+      assert.ok(visits.every((n) => n === 1));
+      visits.ready = true;
+    },
+    fenceSync: () => ({}),
+    flush() {},
+    clientWaitSync() {
+      assert.equal(skip, 0);
+      assert.equal(bound, undefined);
+      if (interrupt) pass.abort();
+      return 1;
+    },
+    isContextLost: () => false,
+    deleteSync() {},
+  };
+  const renderer = {
+    getContext: () => gl,
+    capabilities: { maxTextureSize: 4096 },
+    properties: { get: (map) => ({ __webglTexture: map }) },
+    state: {
+      bindTexture(target, handle) { bound = handle; },
+      unbindTexture() { bound = undefined; },
+    },
+    initTexture(map) { rows.set(map, new Uint8Array(map.image.height)); },
+  };
+  await assert.rejects(images.upload(renderer, pass.signal, () => {}, startup), { name: 'AbortError' });
+  await flush();
+  assert.equal(open.size, 0);
+  assert.ok([...rows.values()].some((v) => v[0] && !v.at(-1) && !v.ready));
+  interrupt = false;
+  await images.upload(renderer, new AbortController().signal, () => {}, startup);
+  assert.equal(open.size, 0);
+  for (const map of maps.values()) assert.ok(rows.get(map).ready && map.image === null);
+});
+
 test('interleaved normal uploads preserve both images and their authored blue channels', async (t) => {
   const { startup } = launchClock(t);
   const textures = new Map([[1, ''], [2, '']]);
@@ -376,6 +438,87 @@ test('only the newest graphics context can complete a launch or unlock play', as
   advance(30_001);
   assert.match(failure, /Exit/);
   assert.equal(getEventListeners(canvas, 'webglcontextrestored').length, 0);
+});
+
+test('loss during the first draw starts recovery before the delayed browser event', async (t) => {
+  const { pause, startup } = launchClock(t);
+  const canvas = new EventTarget();
+  let lost = false, releases = 0;
+  const renderer = {
+    domElement: canvas, getContext: () => ({ isContextLost: () => lost }),
+    properties: { dispose() {} },
+  };
+  const launch = watchGraphics(renderer, pause, () => {
+    if (releases === 0) {
+      lost = true;
+      throw new Error('Graphics sync failed');
+    }
+  }, () => releases++, startup);
+  await flush();
+  assert.ok(pause.recovering);
+  const delayed = new Event('webglcontextlost', { cancelable: true });
+  canvas.dispatchEvent(delayed);
+  assert.ok(delayed.defaultPrevented);
+  assert.equal(releases, 1);
+  lost = false;
+  canvas.dispatchEvent(new Event('webglcontextrestored'));
+  await launch;
+  assert.equal(pause.recovering, false);
+  assert.equal(pause.state, 'paused');
+  startup.abort();
+});
+
+test('a reset loop stops rebuilding and a late restore cannot unlock the room', async (t) => {
+  const { pause, startup } = launchClock(t);
+  const canvas = new EventTarget(), draws = [];
+  const renderer = {
+    domElement: canvas, getContext: () => ({ isContextLost: () => false }),
+    properties: { dispose() {} },
+  };
+  const launch = watchGraphics(renderer, pause, (signal) => {
+    const draw = Promise.withResolvers();
+    draws.push({ ...draw, signal });
+    return draw.promise;
+  }, () => {}, startup);
+  await flush();
+  for (let i = 0; i < 2; i++) {
+    canvas.dispatchEvent(new Event('webglcontextlost'));
+    canvas.dispatchEvent(new Event('webglcontextrestored'));
+    await flush();
+    assert.ok(pause.recovering && draws[i].signal.aborted);
+  }
+  canvas.dispatchEvent(new Event('webglcontextlost'));
+  await assert.rejects(launch, /lost repeatedly/);
+  canvas.dispatchEvent(new Event('webglcontextrestored'));
+  for (const draw of draws) draw.resolve();
+  await flush();
+  assert.equal(draws.length, 3);
+  assert.ok(draws.every((draw) => draw.signal.aborted));
+  assert.equal(pause.state, 'paused');
+  assert.equal(getEventListeners(canvas, 'webglcontextrestored').length, 0);
+});
+
+test('successful rebuilds give independent future resets a fresh recovery budget', async (t) => {
+  const { pause, startup } = launchClock(t);
+  const canvas = new EventTarget();
+  const renderer = {
+    domElement: canvas, getContext: () => ({ isContextLost: () => false }),
+    properties: { dispose() {} },
+  };
+  let restored = 0;
+  await watchGraphics(renderer, pause, (_, restoring) => {
+    if (restoring) restored++;
+  }, () => {}, startup);
+  for (let i = 0; i < 3; i++) {
+    pause.set('running');
+    canvas.dispatchEvent(new Event('webglcontextlost'));
+    canvas.dispatchEvent(new Event('webglcontextrestored'));
+    await flush();
+    assert.equal(pause.recovering, false);
+    assert.equal(pause.state, 'paused');
+  }
+  assert.equal(restored, 3);
+  startup.abort();
 });
 
 test('an unavailable GPU at startup cannot trap the loading screen', async (t) => {

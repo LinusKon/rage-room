@@ -30,7 +30,7 @@ export function stitch(uv, i, out) {
 // A sparse lattice for bundled laundry: folded towels can repeat the same
 // printed UV four times. Hanging patterns use the same solver, but their
 // coordinates follow the continuous path over the rail instead of crossing it.
-export function article(part) {
+export async function article(part, startup) {
   const { role, study } = part,
     { fibreRest: rest, uv } = part.mesh.geometry.attributes;
   const curtain = role === 'curtain',
@@ -74,6 +74,7 @@ export function article(part) {
     row = 0,
     returns = 0;
   for (let i = 0; i < rest.count; i++) {
+    if (startup && i > 0 && i % 2048 === 0) await startup.checkpoint();
     point.fromBufferAttribute(rest, i);
     if (tailored) {
       stitch(uv, i, grid);
@@ -125,6 +126,7 @@ export function article(part) {
     if (!pattern) n.radius = clamp(n.p.y - n.low, 0.002, 0.42 * pitch);
   }
   for (let i = 0; i < index.length; i++) {
+    if (startup && i % 256 === 0) await startup.checkpoint();
     const a = index[i];
     if (a < 0) continue;
     const x = i % (w + 1),

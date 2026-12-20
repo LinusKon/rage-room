@@ -34,7 +34,7 @@ const problems = {
   assets: 'Couldn’t load the room files. Check your connection, then exit and try again.',
   room: 'Couldn’t set up the apartment. Exit and reload the page.',
   physics: 'Couldn’t start the physics simulation. Exit and reload the page.',
-  graphics: 'Couldn’t prepare the graphics. Close other 3D tabs, then exit and try again.',
+  graphics: 'Couldn’t prepare the graphics. Exit to the menu and try again.',
 };
 
 const foyer = createFoyer(lobby);

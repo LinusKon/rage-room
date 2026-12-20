@@ -1338,7 +1338,7 @@ export async function buildRoom({
   const compressed = new Set(),
     fringe = createFray(scene, byId),
     dents = createDents();
-  const textiles = studio?.continuous ? createTextiles(parts) : null;
+  const textiles = studio?.continuous ? await createTextiles(parts, startup) : null;
   await startup.checkpoint();
   const plaster = studio?.continuous ? createPlaster(parts, marks) : null;
   const furnishings = studio?.continuous ? createFurnishings(parts) : null;

@@ -53,7 +53,7 @@ jobs:
         run: npm test
       - name: Build the static site
         run: npm run build
-      - name: Rebuild dependencies for tabs opened before either hotfix
+      - name: Rebuild dependencies for menus opened before the startup fixes
         run: |
           rebuild() {
             previous="$RUNNER_TEMP/previous/$1"
@@ -65,6 +65,7 @@ jobs:
           }
           rebuild 0.5.4 8c63098d48d05f28be94cb1a8394929517255ede
           rebuild 0.5.5 43f2b02ecef45c346168258864b655dcf7675c8e
+          rebuild 0.5.6 af95443a1f38bc469c707ffa02235019b86767e7
       - name: Set up Chromium and Mesa
         run: |
           python3.12 -m venv .venv
@@ -84,6 +85,39 @@ jobs:
         with:
           path: dist
           retention-days: 1
+
+  windows:
+    name: Play and restore in Windows Chrome (D3D11 WARP)
+    if: github.event_name == 'pull_request'
+    runs-on: windows-2025
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24.22.3'
+          package-manager-cache: false
+      - name: Build the apartment from the verified pack
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          python scripts/assets.py
+          npm run build
+      - name: Play in installed Chrome with the Direct3D 11 software driver
+        run: |
+          python -m venv .venv
+          cat > "$RUNNER_TEMP/wheels.txt" <<'WHEELS'
+          playwright==1.65.3 --hash=sha256:679ef01e2b5af0d46338945614abb1d9243bba6c89a541ea1683140f25582cb4
+          greenlet==3.5.6 --hash=sha256:7ac4abb3877c43af320392c664774eef6fa2cc063c79a55fc02d844a3cbe7395
+          WHEELS
+          .venv/Scripts/python -m pip install --only-binary=:all: --require-hashes -r "$RUNNER_TEMP/wheels.txt"
+          .venv/Scripts/python -u scripts/check.py
 
   deploy:
     name: Publish to GitHub Pages

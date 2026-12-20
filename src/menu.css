@@ -278,11 +278,19 @@ body.in-game {
   letter-spacing: -0.045em;
   margin: 0;
 }
-.pause-msg {
+.pause-msg,
+#graphics-progress {
   margin: 12px 0 0;
   font-size: 15px;
   line-height: 1.45;
   color: #ffd2c2;
+}
+#graphics-progress {
+  color: #fffd;
+  font-variant-numeric: tabular-nums;
+}
+#pause-title:focus {
+  outline: none;
 }
 .pause-actions {
   display: grid;
@@ -328,7 +336,8 @@ body.in-game {
 #sound[aria-pressed='false'] {
   color: #fffa;
 }
-.game:not([data-loaded]) :is(#pause-fullscreen, #undo, #clear, .pause-keys),
+.game:not([data-recovering]) #graphics-progress,
+.game:is(:not([data-loaded]), [data-recovering]) :is(#pause-fullscreen, #undo, #clear, .pause-keys),
 .game[data-state='failed'] :is(#resume, #pause-fullscreen, #undo, #clear) {
   display: none;
 }
@@ -407,7 +416,7 @@ body.in-game {
 }
 
 @media (max-height: 480px) and (min-width: 500px) {
-  .game[data-loaded] .pause-actions {
+  .game[data-loaded]:not([data-recovering], [data-state='failed']) .pause-actions {
     grid-template-columns: repeat(4, 1fr);
   }
   .pause-actions .primary:has(+ #pause-fullscreen:not([hidden])),
@@ -849,6 +858,12 @@ body:has(dialog[open]) {
 }
 .game .pause-actions .primary:hover:not(:disabled) {
   background: #adff00;
+}
+.game .pause-actions .primary:disabled {
+  background: #ffffff0a;
+  color: #fffa;
+  border-color: #ffffff29;
+  opacity: 1;
 }
 #start:has(.loading-mug) {
   justify-items: center;
