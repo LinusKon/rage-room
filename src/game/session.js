@@ -17,6 +17,12 @@ export async function launch(audio, pause, startup) {
   const { loadApartment } = await readyWithin(import('./apartment.js'), startup);
   const { world, media } = await loadApartment(Object.keys(palette), startup);
   await startup.checkpoint();
+  if(document.body.classList.contains('christmas')){
+    const {dress}=await readyWithin(import('../christmas/apartment.js'),startup);
+    await readyWithin(dress(world,media),startup);
+    document.querySelector('#world-name').textContent='Rage Room · Christmas Edition';
+    await startup.checkpoint();
+  }
   const { title, layout, recipe, regions } = world;
   const { model, studio, empty } = media;
   const room = { model, layout, key: 'apartment', title, studio };

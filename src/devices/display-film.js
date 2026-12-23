@@ -343,9 +343,11 @@ export function displayFilm(p, batch) {
         declarations +
         s.fragmentShader
           .replace('#include <lights_physical_fragment>', fingerprints)
-          .replace('#include <opaque_fragment>', laminate + '\n#include <opaque_fragment>');
+          .replace('#include <opaque_fragment>', laminate+'\n#include <opaque_fragment>');
+      if(p.broadcast&&p===layer)p.broadcast.bind(s,state);
     };
-    layer.mesh.material = layer.base = mat;
+    if(p.broadcast&&p===layer)mat.defines.YULE_LOG=1;
+    layer.mesh.material=layer.base=mat;
     // Loose scales inherit the original finish, not the active driver fault.
     return base;
   }
@@ -410,7 +412,7 @@ export function displayFilm(p, batch) {
     for (let i = 0; i < state.x; i++) spots[i].z = Math.min(2, now - starts[i]);
     const age = now - short;
     state.y =
-      p.free || (p.loose && !p.shards)
+      p.broadcast?.failed || p.free || (p.loose && !p.shards)
         ? 0
         : short === undefined
           ? 1

@@ -4,7 +4,8 @@ import R from '@dimforge/rapier3d-compat';
 // Effective bulk densities for contact hulls, in kg/m³. The volumes include
 // the air inside hollow fittings and upholstery, not just the visible skin.
 const glass = { density: 2460, grip: 0.24, bounce: 0.17, drag: 0.12, spinDrag: 0.83 };
-const materials = {
+const materials={
+  wax:{density:905,grip:.69,bounce:.032,drag:.38,spinDrag:2.13},
   fabric: { density: 74, grip: 0.86, bounce: 0.015, drag: 1.5, spinDrag: 4.7 },
   paper: { density: 240, grip: 0.5, bounce: 0.034, drag: 1.14, spinDrag: 2.7 },
   bread: { density: 180, grip: 0.73, bounce: 0.045, drag: 0.77, spinDrag: 3.2 },

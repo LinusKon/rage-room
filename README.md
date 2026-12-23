@@ -12,6 +12,14 @@ If Chrome reports a graphics problem, check **Settings → System → Use graphi
 
 The menu plays a 3.6 MB tour of the painted apartment. With reduced motion or software graphics, it uses a still image instead. If the browser blocks the intro, click the speaker to enable sound. Starting the game loads about 125 MB of game data. Radio tracks load on demand.
 
+## Christmas Edition
+
+[Play Christmas Edition](https://linuskon.github.io/rage-room/?edition=christmas) · [Start at 5B](https://linuskon.github.io/rage-room/?edition=christmas&start=5b)
+
+Use the candy cane (1) to tip a candle by the tree. When the room catches fire, open the green front door with E, take the stairs and knock on 5B. Break through the side of the hot tub to send water through the ceiling. Face the attacker and hold B or right-click to block. Sidestep the kick, then counter. Look at Santa on the sofa and press B to box or E to let him go. On a touchscreen, tap Door, Knock, Box or Let go. Hold Block. Undo works on both floors, including the fire, the leak, the fight and the knock. Dialogue is always in English.
+
+The TV fireplace is adapted from [Kaminfeuer by Larvis](https://commons.wikimedia.org/wiki/File:Kaminfeuer.webm). Both the loop and its brightness track are licensed under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/). The Christmas pack includes the credits and rights for its other media.
+
 ## Controls
 
 | Action | Keyboard and mouse |
@@ -44,7 +52,7 @@ The drill and West Coast stations each play three tracks. Put the spray can away
 
 ## Run locally
 
-Use Node.js 24, npm and Python 3.11 or newer. The first setup downloads the [apartment pack](https://github.com/LinusKon/rage-room/releases/tag/apartment-v6) from GitHub Releases and verifies its SHA-256 before installing it in `content/`.
+Use Node.js 24, npm and Python 3.11 or newer. The first setup downloads the [apartment pack](https://github.com/LinusKon/rage-room/releases/tag/apartment-v6) and [Christmas pack](https://github.com/LinusKon/rage-room/releases/tag/christmas-v1) from GitHub Releases and checks both SHA-256 sums before installing them in `content/`.
 
 ```sh
 git clone https://github.com/LinusKon/rage-room.git
@@ -54,7 +62,7 @@ npm run assets
 npm run dev
 ```
 
-Open the local URL printed by Vite. If you already downloaded the pack, use `npm run assets -- /path/to/apartment-v6.zip` instead of `npm run assets`. When upgrading from an older pack, move the entire `content/` folder aside first. Mixing packs can include obsolete assets in a build.
+Open the local URL printed by Vite. If you already downloaded both packs, use `npm run assets -- /path/to/apartment-v6.zip /path/to/christmas-v1.zip` instead of `npm run assets`. When upgrading from an older pack, move the entire `content/` folder aside first. Mixing packs can include obsolete assets in a build.
 
 `npm test` runs the physics, materials and controls tests. Both `npm run dev` and `npm run build` prepare the geometry in `packed/` from the installed pack. The browser downloads the whole room up front but unpacks hidden bricks and fragments only when needed. `npm run build` creates a static site in `dist/`. Serve it with `npm run preview` rather than opening the HTML as a file.
 
@@ -71,6 +79,6 @@ For local rendering tests without a GPU, `?software=1` explicitly permits softwa
 
 ## License and credits
 
-The original game source code is available under the [MIT License](LICENSE). The apartment pack, music, artwork and the fal mark are not covered by that grant. The pack includes its own credits and is provided for use with Rage Room.
+The original game source code is available under the [MIT License](LICENSE). Neither media pack, the music, artwork nor the fal mark is covered by that grant. Each pack has its own credits and media rights.
 
 [Three.js](https://threejs.org/) is MIT-licensed. [Rapier](https://rapier.rs/) uses Apache-2.0. The surface shaders adapt [Gökay Aydoğan’s GLSL Studies](https://github.com/gokayfem/glsl-studies) and David Hoskins’ *Hash without Sine*. The menu theme and both radio stations use music made with Suno v6. See the [sound credits and third-party licenses](public/assets/licenses.txt) for the individual recordings and license texts.

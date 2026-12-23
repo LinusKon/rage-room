@@ -1,4 +1,5 @@
 import * as T from 'three';
+import {catchLamps} from '../christmas/loose-light.js';
 import { createRng } from '../util/rng.js';
 import { createDrapes } from './drapes.js';
 import { createRug } from './rug.js';
@@ -1151,7 +1152,7 @@ function panel(p, drapes, fibreMaterial) {
   };
 }
 
-export async function createTextiles(parts, startup) {
+export async function createTextiles(parts,startup,winter=false) {
   const panels = new Map(),
     active = new Set(),
     soft = parts.filter((p) => p?.weave);
@@ -1181,13 +1182,9 @@ export async function createTextiles(parts, startup) {
     if (!fibres.has(map))
       fibres.set(
         map,
-        new T.MeshStandardMaterial({
-          map,
-          vertexColors: true,
-          side: T.DoubleSide,
-          roughness: 0.98,
-          flatShading: true,
-        }),
+        catchLamps(new T.MeshStandardMaterial({
+          map,vertexColors:true,side:T.DoubleSide,roughness:.98,flatShading:true,
+        }),winter),
       );
     return fibres.get(map);
   }

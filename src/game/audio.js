@@ -1,4 +1,12 @@
-import { isCloth } from '../physics/joints.js';
+import {crackle} from '../christmas/crackle.js';
+import {winterFoley} from '../christmas/foley.js';
+import {boutRadio} from '../christmas/bout-radio.js';
+import treeFire from '../../content/christmas/tree-fire.wav?url&no-inline';
+import ring from '../../content/christmas/bout.wav?url&no-inline';
+import festive from '../../content/christmas/festive.wav?url&no-inline';
+import bells from '../../content/christmas/jingle-bells.mp3?url&no-inline';
+import halls from '../../content/christmas/deck-the-halls.mp3?url&no-inline';
+import {isCloth} from '../physics/joints.js';
 import { RESONANCE_RATE, resonanceFrames, resonate } from '../physics/instruments.js';
 import { createRadio } from './radio.js';
 import wearAndTear from '../../content/foyer/wear-and-tear.mp3?url&no-inline';
@@ -64,6 +72,7 @@ const BREAK = 3;
 const CONTACT = 4;
 const MASTER_GAIN = 0.68;
 const MUSIC = {
+  'jingle-bells':bells, 'deck-the-halls':halls,
   'wear-and-tear': wearAndTear,
   'stud-finder': studFinder,
   deadbolt,
@@ -184,7 +193,7 @@ function slivers(context, buffer, buffers) {
   }
 }
 
-function makeOutput(context) {
+function makeOutput(context,returns){
   const dry = context.createDynamicsCompressor();
   dry.threshold.value = -13;
   dry.knee.value = 10;
@@ -207,7 +216,7 @@ function makeOutput(context) {
   room.Q.value = 0.5;
   const wet = context.createGain();
   wet.connect(dry);
-  for (const [seconds, side, level] of REFLECTIONS) {
+  for (const [seconds, side, level] of returns){
     const delay = context.createDelay(seconds);
     delay.delayTime.value = seconds;
     const pan = context.createStereoPanner();
@@ -219,7 +228,7 @@ function makeOutput(context) {
   return { dry, room, wet, music, master };
 }
 
-function connectVoice(context, output, source, rate, cutoff, level, position) {
+function connectVoice(context,output,source,rate,cutoff,level,position,speech=false){
   source.playbackRate.value = rate;
   const filter = context.createBiquadFilter();
   filter.type = 'lowpass';
@@ -229,7 +238,7 @@ function connectVoice(context, output, source, rate, cutoff, level, position) {
   gain.gain.value = level;
   const pan = context.createStereoPanner();
   pan.pan.value = position;
-  source.connect(filter).connect(gain).connect(pan).connect(output.dry);
+  source.connect(filter).connect(gain).connect(pan).connect(speech?output.dry:output.effects??output.dry);
   gain.connect(output.room);
   return { source, filter, gain, pan, level };
 }
@@ -253,7 +262,11 @@ function connectCourtyard(context, destination, buffer, opening) {
 }
 
 export function createAudio(button, startup) {
-  const buffers = new Map();
+  const buffers=new Map();
+  const seasonal=document.body.classList.contains('christmas');
+  const foley=seasonal?winterFoley(play,cues,{LANDING,DETAIL,SWING,BREAK,CONTACT}):null;
+  const returns=seasonal?[...REFLECTIONS,[.081,.38,.033],[.114,-.19,.021]]:REFLECTIONS;
+  let speaking=0;
   const voices = new Set();
   let enabled = button.getAttribute('aria-pressed') !== 'false';
   let context, output, outside;
@@ -264,7 +277,7 @@ export function createAudio(button, startup) {
   let duckUntil = 0;
   let serial = 0;
   const supported = Boolean(window.AudioContext);
-  const totalFiles = Object.keys(urls).length + 1;
+  const totalFiles=Object.keys(urls).length+(seasonal?4:1);
   const active = () => enabled && !paused && !document.hidden;
   const audible = () => active() && context?.state === 'running';
 
@@ -303,11 +316,12 @@ export function createAudio(button, startup) {
   }
 
   const stream = new Audio();
-  const radio = createRadio(stream, MUSIC, (failed) => {
+  const stations = createRadio(stream, MUSIC, (failed) => {
     if (musicFailed === failed) return;
-    musicFailed = failed;
+    musicFailed=failed;
     showState();
-  });
+  },seasonal);
+  const radio=seasonal?boutRadio(stations,load5B,()=>output.music):stations;
 
   function entry() {
     if (!context || !active()) return;
@@ -339,7 +353,8 @@ export function createAudio(button, startup) {
       nearest = 6.4;
     for (const p of windows)
       if (p.loose) {
-        const d = Math.hypot(p.center.x - eye.x, p.center.z - eye.z);
+        if((p.winter?.loft??false)!==(eye.y>2.88&&(eye.x<4.54||eye.z<2.83))&&windows.at(-1).winter?.loft)continue;
+      const d=Math.hypot(p.center.x-eye.x,p.center.z-eye.z);
         if (d < 6.4) {
           nearest = Math.min(d, nearest);
           count++;
@@ -358,7 +373,9 @@ export function createAudio(button, startup) {
     buffers.set('water', waterSound(context));
     // Keep the entry crack synchronous without starting the entire Foley bank
     // alongside the room. Each worker waits for its decoder before fetching more.
-    const files = [['contacts', contactsUrl], ...Object.entries(urls)].values();
+    const bank=[['contacts',contactsUrl]];
+    if(seasonal)bank.push(['festive.wav',festive],['tree-fire.wav',treeFire],['bout.wav',ring]);
+    const files=bank.concat(Object.entries(urls)).values();
     async function loadNext() {
       for (const [file, url] of files) {
         const name = file === 'contacts' ? file : file.slice(file.lastIndexOf('/') + 1, -4);
@@ -408,7 +425,13 @@ export function createAudio(button, startup) {
         console.warn('AudioContext', error);
         return;
       }
-      output = makeOutput(context);
+      output=makeOutput(context,returns);
+      if(seasonal){
+        // Speech retains its own dry path. Fire and contacts share the
+        // same compressor and both yield space to the two speaking actors.
+        output.effects=context.createGain();
+        output.effects.connect(output.dry);
+      }
       context.createMediaElementSource(stream).connect(output.music);
       contextFailed = false;
       showState();
@@ -418,12 +441,24 @@ export function createAudio(button, startup) {
     else if (!paused) radio.setActive(true);
   }
 
-  function syncPlayback() {
-    if (!context) return;
+  let outputCheck,stuckClock;
+  // After rapid Resume / Undo, Chromium can report "running" without
+  // processing a single sample. A second resume alone is then a no-op.
+  function recoverOutput(at){
+    if(!audible()||startup.signal.aborted||context.currentTime!==at||stuckClock===at)return;
+    stuckClock=at;
+    context.suspend().then(()=>{
+      if(active()&&!startup.signal.aborted)resume();
+    },error=>console.warn('5B audio output',error));
+  }
+  function syncPlayback(){
+    if(!context)return;
+    clearTimeout(outputCheck);
     if (active()) {
       output.master.gain.value = MASTER_GAIN;
       // Queue resume even if an earlier suspend hasn't changed the reported state yet.
       resume();
+      if(seasonal)outputCheck=setTimeout(recoverOutput,180,context.currentTime);
     } else {
       output.master.gain.value = 0;
       stop();
@@ -450,6 +485,7 @@ export function createAudio(button, startup) {
 
   function release(voice) {
     voices.delete(voice);
+    if(voice.speaking&&--speaking===0)output.effects.gain.setTargetAtTime(1,context.currentTime,.105);
     voice.source.disconnect();
     voice.filter.disconnect();
     voice.gain.disconnect();
@@ -489,7 +525,11 @@ export function createAudio(button, startup) {
       resonate(ring.getChannelData(0), sound);
       source.buffer = ring;
     }
-    const voice = connectVoice(context, output, source, rate, cutoff, level, clamp(panValue, -1, 1) * 0.8);
+    const voice = connectVoice(context, output, source, rate, cutoff, level, clamp(panValue,-1,1)*.8,sound==='speaker');
+    if(sound==='speaker'){
+      voice.speaking=true;
+      if(++speaking===1)output.effects.gain.setTargetAtTime(.64,context.currentTime,.012);
+    }
     voice.priority = priority;
     voices.add(voice);
     source.onended = () => {
@@ -511,20 +551,23 @@ export function createAudio(button, startup) {
     return voice;
   }
 
-  function footstep(index, speed, surface) {
+  function footstep(index,speed,surface,pan,range=1){
     if (!audible()) return;
-    const side = index % 2 ? 0.16 : -0.16,
+    const side=pan??(index%2?.16:-.16),
       variation = unit(mix(++serial));
     const rate = 0.91 + speed * 0.09 + 0.086 * (variation - 0.5);
     const sample = (index + 2 * Math.floor(index / 4)) % 4;
     const now = context.currentTime,
-      level = 0.18 + 0.21 * speed;
+      level=range*(.18+.21*speed);
     const soft = surface === 'rug',
       tile = surface === 'tile';
     const cue = cues[`step-${surface}-${sample}`];
     const shoe = play('contacts', now, level, side, rate, soft ? 5100 : tile ? 10600 : 8400, DETAIL, cue);
     // Retain the weight of the heel below the close scrape of each sole.
-    if (!shoe || soft || surface === 'wood') {
+    if(foley&&pan!==undefined&&shoe){
+      foley.sole(now,level,side,rate,soft,range);return;
+    }
+    if(!shoe||soft||surface==='wood'){
       play(
         `step-${soft ? 'soft' : 'wood'}-${sample}`,
         now,
@@ -615,7 +658,8 @@ export function createAudio(button, startup) {
   function swing(pan, variant, tool, contact = 0.156) {
     if (!audible()) return;
     const seed = mix(++serial);
-    const weight = tool === 'mallet' ? 0.75 : tool === 'pry' ? 1.21 : 1;
+    if(foley)return foley.swing(context.currentTime,pan,variant,tool,contact);
+    const weight=tool==='mallet'?.75:tool==='pry'?1.21:1;
     play(
       AIR[variant % AIR.length],
       context.currentTime + Math.max(0, contact - 0.057 / weight),
@@ -640,7 +684,7 @@ export function createAudio(button, startup) {
     }
     if (broken) {
       play('wood-split-a', time + 0.006, 0.72 * force, pan, rate, 8900, BREAK);
-      play('wood-split-b', time + 0.019, 0.76 * force, pan + 0.11, rate * 0.87, 7500, BREAK);
+      play('wood-split-b',time+.019,(foley?.33:.76)*force, pan + 0.11, rate * 0.87, 7500, BREAK);
     } else if (stage >= 2) {
       play(
         stage === 2 ? 'wood-split-a' : 'wood-split-b',
@@ -672,7 +716,18 @@ export function createAudio(button, startup) {
     const cutoff = (kind === 'fabric' ? 3800 : 8100) * (0.87 + 0.24 * unit(variant));
     // Same short, pitched glove contact as the native view. Secondary
     // collisions use only their own material, not another player contact.
-    if (hit.tool === 'mallet') {
+    if(hit.food&&!hit.landing){
+      const size=hit.food==='roast'?1:hit.food==='carving'?.71:.64;
+      foley.meal(hit.tool,time,force*size,pan,rate,hit.scoring);return;
+    }
+    if(hit.from){
+      // Santa shares the mallet's heavy fracture, not its steel head.
+      play('contacts',time,.92*force,pan,.81*rate,4700,CONTACT,cues.trainer,.121);
+      play('contact-3',time+.003,.49*force,pan,.74*rate,790,CONTACT);
+    }else if(hit.tool==='cane'){
+      play('contact-1',time,.39*force,pan,1.14*rate,6100,CONTACT);
+      play('plastic-crack',time+.006,.23*force,pan,rate,8400,DETAIL);
+    }else if(hit.tool==='mallet'){
       play('wood-thud', time, 0.64, pan, 0.69, 920, CONTACT);
       if (kind === 'ceramic' || kind === 'glass') play('tool-mallet', time, 0.58, pan, rate, 10100, BREAK);
     } else if (hit.tool === 'pry') play('tool-pry', time, 0.56, pan, rate, 7400, CONTACT);
@@ -721,8 +776,32 @@ export function createAudio(button, startup) {
       );
       if (layer) force *= full ? 0.64 : 0.79;
     }
+    if(hit.role==='winter-wax'){
+      play('padded-drop',time,.53*force,pan,1.23,1850,CONTACT);
+      if(broken)play('plastic-crack',time+.008,.35*force,pan,.81,2400,BREAK);
+      return;
+    }
+    if(hit.role==='winter-cookie'){
+      play('crumble',time,.67*force,pan,1.46,7400,BREAK);
+      if(broken)play('crumble',time+.045,.24*force,pan,1.98,8600,DETAIL);
+      return;
+    }
+    if(['winter-roast','winter-carving','winter-produce'].includes(hit.role)){
+      play('padded-drop',time,.66*force,pan,.86,2400,CONTACT);
+      play('crumble',time+.019,.36*force,pan,1.07,4800,DETAIL);
+      return;
+    }
+    if(kind==='fabric'&&hit.role?.startsWith('winter-')){
+      play('cloth-rustle',time,.64*force,pan,rate,4200,CONTACT);
+      if(broken)play('seam-rip',time+.021,.61*force,pan,rate,6200,BREAK);
+      return;
+    }
+    // The native cue already includes the object breaking. Only supply
+    // the missing material layer on objects without a study of their own.
+    if(foley&&broken&&!cue&&!hit.rehit)foley.fracture(hit.plaster?'plaster':kind,time,force,pan,rate);
     if (hit.spill) {
-      const filling = hit.spill.kind;
+      const filling=hit.spill.kind;
+      if(filling==='drink'){splash(.58,pan);if(hit.poured)return}
       if (filling === 'playingCard') {
         play('paper-a', time + 0.062, 0.41, pan - 0.13, 1.4, 7300, DETAIL);
         play('paper-b', time + 0.155, 0.25, pan + 0.18, 1.15, 8100, DETAIL);
@@ -824,7 +903,7 @@ export function createAudio(button, startup) {
         play(
           'glass-shatter',
           time + 0.014,
-          (pane ? 0.86 : 0.53) * force,
+          (pane?.86:foley?.34:.53)*force,
           pan,
           ((pane ? 0.78 : 1.05) + 0.12 * unit(variant)) / Math.sqrt(tail),
           11600,
@@ -902,6 +981,7 @@ export function createAudio(button, startup) {
     if (body && !cloth && radius > 0.075 && force > 0.26) {
       play('contacts', context.currentTime, 0.39 * level, pan, pitch, 4100, LANDING, body, 0.091);
     }
+    if(foley&&!cloth&&foley.debris(kind,context.currentTime,level,pan,pitch,radius))return;
     if (kind === 'wood') {
       play(
         radius < 0.22 ? 'wood-knock' : 'wood-thud',
@@ -938,7 +1018,8 @@ export function createAudio(button, startup) {
   function stop() {
     if (!context) return;
     motor(null);
-    for (const voice of voices) kill(voice);
+    for(const voice of voices)kill(voice);
+    fireBed?.stop();foley?.reset();
     // Flush delayed wall returns, including voices already ended; next hits keep their dry sound.
     const now = context.currentTime;
     duckUntil = now;
@@ -946,7 +1027,7 @@ export function createAudio(button, startup) {
     output.music.gain.setTargetAtTime(MUSIC_GAIN, now, 0.04);
     output.wet.gain.cancelScheduledValues(now);
     output.wet.gain.setValueAtTime(0, now);
-    output.wet.gain.setValueAtTime(1, now + REFLECTIONS.at(-1)[0]);
+    output.wet.gain.setValueAtTime(1, now+returns.at(-1)[0]);
   }
 
   document.addEventListener('visibilitychange', syncPlayback);
@@ -957,10 +1038,90 @@ export function createAudio(button, startup) {
     else syncPlayback();
   });
 
-  return {
-    unlock,
-    entry,
-    radio,
+  let fireBed;
+  function fire(level,pan,cutoff){
+    if(!audible())return;
+    if(!level&&!fireBed)return;
+    fireBed??=crackle(context,output.effects,buffers);
+    fireBed(level,pan,cutoff);
+  }
+  function neighbour(sound,attack,swing,pan=0){
+    if(!audible()||!foley)return;
+    // On a knockout the animation cancels the player's unfinished swing.
+    // Cancel its scheduled pass too, not the actual last blow or dialogue.
+    const now=context.currentTime;
+    if((sound==='ouch'||sound==='bootHit')&&swing===true){
+      for(const voice of voices)if(voice.priority===SWING){
+        voice.gain.gain.cancelScheduledValues(now);
+        voice.gain.gain.setTargetAtTime(0,now,.003);
+        voice.source.stop(now+.014);
+      }
+    }
+    foley.neighbour(now,sound,attack,swing,pan);
+  }
+  function hurt(cue,role,pan,lag){
+    if(audible()&&foley)foley.hurt(context.currentTime,cue,role,pan,lag);
+  }
+  // Speech and screams share the bounded Foley pool and the pause/undo stop.
+  async function load5B(url,signal){
+    const response=await fetch(url,{signal});
+    if(!response.ok)throw Error('Missing 5B audio: '+response.status);
+    return context.decodeAudioData(await response.arrayBuffer());
+  }
+  function say(buffer,muffled,gain,age,start,length){
+    if(!audible())return;
+    buffers.set('speaker',buffer);
+    const now=context.currentTime,duration=length-age,fade=now+.97*duration;
+    duckUntil=Math.max(duckUntil,now+duration);
+    const voice=play('speaker',now,(muffled?1.18:1.27)*gain,0,1,muffled?1650:15500,CONTACT+1,[start+age,duration]);
+    buffers.delete('speaker');
+    if(!voice)return;
+    voice.gain.gain.setValueAtTime(0,now);
+    voice.gain.gain.setTargetAtTime(voice.level,now,.003);
+    voice.gain.gain.setTargetAtTime(0,fade,.009);
+    let lastPan=Infinity,lastLevel=Infinity,lastCutoff=Infinity;
+    return {stop(){if(voices.has(voice))kill(voice)},get active(){return voices.has(voice)},
+      place(side,distance,background){
+        // Keep the dialogue intelligible across the salon. Let the voice
+        // move away with the actor instead of panning the entire effects bus.
+        const pan=side*.78,far=Math.max(0,distance-1.25),t=context.currentTime;
+        const level=voice.level*(background?.73:1)/(1+.14*far),cutoff=15500/(1+.19*far);
+        if(Math.abs(pan-lastPan)>.018){
+          voice.pan.pan.setTargetAtTime(pan,t,lastPan===Infinity?.003:.035);
+          lastPan=pan;
+        }
+        if(t<fade&&Math.abs(level-lastLevel)>.012){
+          voice.gain.gain.setTargetAtTime(level,t,lastLevel===Infinity?.003:.045);
+          lastLevel=level;
+        }
+        if(Math.abs(cutoff-lastCutoff)>240){voice.filter.frequency.setTargetAtTime(cutoff,t,.04);lastCutoff=cutoff}
+      },
+      get elapsed(){return age+context.currentTime-now}};
+  }
+  function surge(flow,pan){
+    if(audible()&&flow>.01)foley.surge(context.currentTime,flow,pan);
+  }
+  function drip(ceiling,camera){
+    if(audible())foley.drip(context.currentTime,ceiling,camera);
+  }
+  function mist(pan){
+    if(audible())foley.meal('spray',context.currentTime,.39,pan,1,false);
+  }
+  function tick(odd,gain,pan){
+    if(!audible())return;
+    if(!buffers.has('escapement')){
+      const rate=24000,buffer=context.createBuffer(1,2400,rate),samples=buffer.getChannelData(0);
+      for(let i=0;i<samples.length;i++){
+        const t=i/rate;
+        samples[i]=.48*Math.sin(2*Math.PI*1650*t)*Math.exp(-210*t)+.21*Math.sin(2*Math.PI*593*t)*Math.exp(-65*t);
+        if(i>=198)samples[i]+=.33*Math.sin(2*Math.PI*3400*(i-198)/rate)*Math.exp(-(i-198)/77);
+      }
+      buffers.set('escapement',buffer);
+    }
+    play('escapement',context.currentTime,.26*gain,pan,odd?1:.81,6100,DETAIL);
+  }
+  return {speech:load5B,say,recoverOutput,get speechTime(){return context?.currentTime},get boutTape(){return buffers.get('bout')},
+    surge,drip,mist,tick,neighbour,hurt,fire,unlock,entry,radio,
     swing,
     motor,
     rattle,

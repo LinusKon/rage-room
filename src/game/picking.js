@@ -3,7 +3,7 @@ import { isAssembly } from '../physics/joints.js';
 import { surfaceBounds } from '../render/surface-bounds.js';
 import { trianglePages } from '../render/triangle-pages.js';
 
-const names = {
+const names = {head:'Head',chest:'Chest',belly:'Belly',arm:'Arm',leg:'Leg',
   wood: 'Wood',
   glass: 'Glass',
   metal: 'Metal',
@@ -239,7 +239,7 @@ export function createPicker(room, camera, regions) {
         } else {
           result.localPoint = point.clone().applyMatrix4(inverse);
           result.localNormal = contact.face.normal.clone();
-          result.cutFace = object.geometry.attributes.outside?.getX(contact.face.a) === 0;
+          result.cutFace=object.geometry.attributes.outside?.getX(contact.face.a)<=0;
           if (p.role === 'wall') result.wallFace = object.geometry.attributes.wallFace?.getX(contact.face.a);
         }
       }
@@ -308,8 +308,19 @@ export function createPicker(room, camera, regions) {
         key = row.instances[front.instanceId];
       }
     }
-    if (!contact) return null;
-    if (mode === 'walk' && contact.distance > 2.2) return { far: true };
+    const guest=room.duel?.pick(ray,contact?.distance);
+    if(guest){
+      if(guest.bystander||!room.duel.canHit(guest))return null;
+      ray.far=guest.distance-.0002;
+      const blocked=nearest(room.scenery);ray.far=Infinity;
+      if(blocked)return null;
+      const normal=guest.face.normal.transformDirection(guest.object.matrixWorld);
+      const temp=guest.opponent==='santa';
+      return {rival:true,steel:guest.steel,opponent:temp?'santa':'bruno',id:temp?-2:-1,role:temp?'santa':'neighbour',kind:guest.zone,
+        label:temp?'Santa · 5B':'Bruno · 5B',point:guest.point,normal,zone:guest.zone,side:guest.side,u,v};
+    }
+    if(!contact)return null;
+    if(mode==='walk'&&contact.distance>2.2) return { far: true };
     // A cast slab or stair tread stops the ray even though it is not a prop.
     if (room.scenery?.length) {
       ray.far = contact.distance - 0.0002;
@@ -330,5 +341,5 @@ export function createPicker(room, camera, regions) {
     if (keyRows.length && hit?.role === 'keys') hit.keyJoint = 0;
     return hit;
   }
-  return { at };
+  return {at,fromRay};
 }

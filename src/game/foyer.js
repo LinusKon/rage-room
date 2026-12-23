@@ -1,13 +1,17 @@
-import { createMenuGlass } from './menu-glass.js';
+import {bindEditions} from '../christmas/menu.js';
+import carol from '../../content/christmas/deck-the-halls.mp3?url&no-inline';
+import {createMenuGlass} from './menu-glass.js';
 import { createMenuMusic } from './menu-music.js';
 import { loadingMug } from './loading-mug.js';
+import { loadingBauble } from '../christmas/loading-bauble.js';
+import {mountLoading} from '../christmas/loading.js';
 import flight from '../../content/foyer/flight.webm?url&no-inline';
 import poster from '../../content/foyer/flight.webp?url&no-inline';
 import masthead from '../../content/foyer/masthead.webp?url&no-inline';
 import intro from '../../content/foyer/glass-tax.mp3?url&no-inline';
 
 async function loadIntro(signal, context) {
-  const response = await fetch(intro, { signal });
+  const response = await fetch(document.body.classList.contains('christmas')?carol:intro,{signal});
   if (!response.ok) throw new Error(`Intro: HTTP ${response.status}`);
   return context.decodeAudioData(await response.arrayBuffer());
 }
@@ -19,13 +23,13 @@ export function createFoyer(lobby) {
   const button = lobby.querySelector('#quick-play'),
     title = lobby.querySelector('h1');
   const reduced = matchMedia('(prefers-reduced-motion: reduce)');
-  still.src = poster;
+  
   title.querySelector('img').src = masthead;
   title.style.setProperty('--letters', `url("${masthead}")`);
   const events = new AbortController(),
     options = { signal: events.signal };
   let glass, lastQuality, overloaded = false;
-  const moving = () => !document.hidden && !reduced.matches && !overloaded && glass?.animated;
+  const moving = () => lobby.dataset.edition!=='christmas'&&!document.hidden && !reduced.matches && !overloaded && glass?.animated;
   function motion() {
     if (!document.hidden) glass ??= createMenuGlass(button, video, still);
     lobby.classList.toggle('poster-only', !glass?.animated);
@@ -58,21 +62,18 @@ export function createFoyer(lobby) {
   }, options);
   reduced.addEventListener('change', motion, options);
   document.addEventListener('visibilitychange', motion, options);
+  bindEditions(lobby,still,poster,motion,options);
   motion();
-  createMenuMusic(lobby.querySelector('#menu-sound'), document.querySelector('#sound'), loadIntro, events.signal);
-  async function enter(event, audio, loading) {
+  createMenuMusic(lobby.querySelector('#menu-sound'), document.querySelector('#sound'), loadIntro,events.signal,lobby.querySelector('#editions'));
+  async function enter(event, audio, loading, startup) {
     events.abort();
     video.pause();
     lobby.inert = true;
     // Commit the compositor layers behind the outgoing film, before the
     // level import can monopolise the main thread.
-    const line = document.createElement('span');
-    line.textContent = 'Bad day? We’re putting the good china out.';
-    const step = document.createElement('small');
-    step.className = 'room-step';
-    step.setAttribute('aria-live', 'off');
-    step.textContent = 'Opening room…';
-    loading.replaceChildren(loadingMug(reduced.matches), line, step);
+    const draw = lobby.dataset.edition === 'christmas' ? loadingBauble : loadingMug;
+    loading.replaceChildren(draw(reduced.matches));
+    mountLoading(loading,startup);
     if (!reduced.matches && glass) {
       audio.entry();
       lobby.classList.add('breaking');

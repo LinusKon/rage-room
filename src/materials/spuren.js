@@ -373,7 +373,7 @@ function dent(ctx, rng, s) {
 }
 
 // Raster is calibrated to the rest pose. Keep stamps inside the struck material on the struck object.
-export function createMarks(w, h, evidence, parts, renderer) {
+export function createMarks(w, h, evidence, parts, renderer, capacity) {
   const gl = renderer.getContext();
   const atlas = document.createElement('canvas');
   atlas.width = w;
@@ -390,7 +390,7 @@ export function createMarks(w, h, evidence, parts, renderer) {
   // Row 0 indexes parts, then intact objects. Each local strike is stored
   // once: position/radius, normal/material and a link in each list. Grow with actual strikes,
   // not the hit count of the most damaged part multiplied by the number of potential parts.
-  const slots = Math.max(256, parts.length + 1),
+  const slots = Math.max(256,capacity??parts.length+1),
     width = 2 * slots,
     sideDamage = { value: false };
   // Row 1 carries two immutable texels per part. Children inherit their parent's shell,

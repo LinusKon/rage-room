@@ -3,6 +3,8 @@ import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.j
 import { closeRoom, rearPlane } from '../render/envelope.js';
 import { surfaceShader, fractureShader, surfaceNormal } from '../materials/surfaces.js';
 import { glassReflection, glassUniforms } from '../physics/fragments.js';
+import {bluntSheet} from '../christmas/metal-set.js';
+import {bedOf} from '../christmas/wood-set.js';
 import { createFray } from '../textiles/fray.js';
 import { createDents } from '../physics/metal.js';
 import { createPlaster } from '../physics/plaster.js';
@@ -968,7 +970,7 @@ export async function buildRoom({
   const originalView = bindPose.clone().invert(),
     power = { value: 1 },
     flash = new T.Vector3();
-  const slots = Math.max(256, recipe.parts.length + 1);
+  const slots = Math.max(256,recipe.capacity??recipe.parts.length+1);
   const state = new Uint8Array(slots * 4),
     flags = new T.DataTexture(state, slots, 1, T.RGBAFormat);
   const skin = atlas ? new T.DataTexture(atlas, 1600, 1000, T.RGBAFormat) : null;
@@ -1104,13 +1106,16 @@ export async function buildRoom({
     parts = [null];
   for (const spec of recipe.parts) {
     if ((parts.length - 1) % 32 === 0) await startup.checkpoint();
+    assemble(spec,actors);
+  }
+  function assemble(spec,parent){
     const { id } = spec,
       key = spec.extra ?? `src-${String(id).padStart(2, '0')}`;
     const index = parts.length,
       o = studio ? studio.pieces.get(index) : sources.get(key);
     if (!o) {
       parts.push(null);
-      continue;
+      return;
     } // an estimated contour can be absent in the manually staged variant
     const region = regions[id - 1],
       placement = layout.placed[key];
@@ -1149,7 +1154,8 @@ export async function buildRoom({
     // Fragments store their own seam-split normals, even for such a source.
     if (o.material.flatShading && spec.buffer) scanNormals(geometry);
     const n = geometry.attributes.position.count;
-    if (!spec.buffer) geometry.setAttribute('outside', new T.BufferAttribute(new Uint8Array(n).fill(1), 1));
+    if(!spec.buffer&&!(spec.winter?.loft&&geometry.hasAttribute('outside')))
+      geometry.setAttribute('outside',new T.BufferAttribute(new Uint8Array(n).fill(1),1));
     const IdArray = slots > 256 ? Uint16Array : Uint8Array;
     geometry.setAttribute('partId', new T.BufferAttribute(new IdArray(n).fill(index), 1));
     const kind = keycaps && spec.kind === 'unknown' ? 'plastic' : (cores[index] ?? spec.kind);
@@ -1223,11 +1229,11 @@ export async function buildRoom({
     mesh.visible = !spec.buffer || fitting;
     mesh.matrix.copy(fit);
     mesh.matrixWorldNeedsUpdate = true;
-    actors.add(mesh);
+    parent.add(mesh);
     // The sealed courses carry exact build-time extents. A transformed
     // mesh still needs the tight world-space test against its vertices.
     const identity = isIdentity(fit);
-    if (!(identity && spec.role === 'brick' && geometry.boundingBox)) geometry.computeBoundingBox();
+    if (!(identity && (spec.role === 'brick' || spec.winter?.loft) && geometry.boundingBox)) geometry.computeBoundingBox();
     // In the authored bind pose the local box already is the tight world
     // box. Only transformed surfaces need a second pass over the vertices.
     const box = new T.Box3().setFromObject(mesh, !identity),
@@ -1271,7 +1277,8 @@ export async function buildRoom({
       toRoom: fit.clone().multiply(fromModel.clone().invert()),
       label: region.label,
     };
-    if (studio?.fragments.bind) studio.fragments.bind(part);
+    if(spec.winter?.loft)part.cuts=spec.winter.cuts;
+    else if(studio?.fragments.bind)studio.fragments.bind(part);
     else part.cuts = studio?.fragments.get(index);
     marks.bindPart(part, geometry);
     mesh.userData.part = part;
@@ -1280,6 +1287,35 @@ export async function buildRoom({
     byId.get(id).push(part);
   }
   await startup.checkpoint();
+  if(studio?.loft){
+    studio.loft.attach=(rows,parent)=>{
+      const first=parts.length;
+      for(const spec of rows)assemble(spec,parent);
+      const added=parts.slice(first),base=parent.children.length;
+      studio.loft.collect=finishBatches(added,parent);
+      studio.loft.batches=parent.children.slice(base);
+      studio.loft.collect();
+      for(const p of added)if(p.winter.exterior)windows.push(p);
+      return added;
+    };
+    studio.loft.detach=added=>{
+      for(const batch of studio.loft.batches){batch.removeFromParent();batch.geometry.dispose()}
+      studio.loft.batches=studio.loft.collect=null;
+      const maps=new Set();
+      for(const p of added){
+        byId.delete(p.id);p.mesh.removeFromParent();p.mesh.geometry.dispose();
+        for(const g of p.cuts??[])g.dispose();
+        const source=studio.pieces.get(p.index).material;
+        if(materials.delete(source)){
+          if(source.map)maps.add(source.map);
+          p.base.dispose();source.dispose();
+        }
+        if(p.winter.exterior)windows.pop();
+      }
+      for(const map of maps)map.dispose();
+      parts.length-=added.length;
+    };
+  }
   // An unsplit scan has no part ID. Preserve the same finish on the unseen side before and
   // after separation only where all parts agree. Mixed furniture uses its photographed skin.
   for (const [id, whole] of intact) {
@@ -1343,7 +1379,7 @@ export async function buildRoom({
   const compressed = new Set(),
     fringe = createFray(scene, byId),
     dents = createDents();
-  const textiles = studio?.continuous ? await createTextiles(parts, startup) : null;
+  const textiles = studio?.continuous ? await createTextiles(parts,startup,!!studio.christmas) : null;
   await startup.checkpoint();
   const plaster = studio?.continuous ? createPlaster(parts, marks) : null;
   const furnishings = studio?.continuous ? createFurnishings(parts) : null;
@@ -1362,8 +1398,8 @@ export async function buildRoom({
         exposed.add(brick);
       }
   }
-  const splinters = studio?.continuous ? createSplinters() : null;
-  const windows = studio?.continuous ? parts.filter((p) => p?.role === 'window') : [];
+  const splinters = studio?.continuous ? createSplinters(!!studio.christmas) : null;
+  const windows = studio?.continuous ? parts.filter(p=>p?.role==='window'||p?.winter?.exterior):[];
   const chippedBeds = new Set();
   function mark(hit, now) {
     marked = true;
@@ -1405,10 +1441,12 @@ export async function buildRoom({
       marks.add(hit);
       return;
     }
-    furnishings?.mark(hit, now);
+    furnishings?.mark(hit,now);
+    if(hit.crushed)splinters?.mark(parts[hit.piece],hit.stage<2&&!hit.timber?{...hit,stage:2}:hit,bedOf(hit));
+    if(hit.crushed||hit.bite)return;
     if (hit.kind === 'wood' && !(hit.profile === 'chair' && hit.role === 'back'))
       splinters?.mark(parts[hit.piece], hit);
-    marks.add(hit);
+    if(!hit.drive||!bluntSheet(parts[hit.piece],hit))marks.add(hit);
     if (hit.seam) {
       textiles.hit(parts[hit.piece], hit, now);
       return;
@@ -1419,7 +1457,7 @@ export async function buildRoom({
     if (hit.kind === 'metal') {
       dents.hit(part, hit);
       if (whole) {
-        const strike = { ...hit, dent: hit.wholeDent };
+        const strike={...hit,dent:hit.wholeDent??(hit.drive&&part.fit.equals(whole.matrix)?hit.dent:undefined)};
         dents.hit({ mesh: whole, fit: whole.matrix }, strike);
         hit.wholeDent = strike.dent;
       }
@@ -1510,10 +1548,13 @@ export async function buildRoom({
       node.matrixWorldNeedsUpdate = true;
     }
   }
-  const collectFinishes = studio?.continuous ? finishBatches(parts, actors) : null;
+  const lowerFinishes=studio?.continuous?finishBatches(parts,actors,!!studio.christmas):null;
+      const collectFinishes=studio?.loft?()=>{lowerFinishes();studio.loft.collect?.()}:lowerFinishes;
   await startup.checkpoint();
-  function refresh() {
+  function refresh(){
     fringe.invalidate();
+    const glint=studio?.christmas?.lights.glint;
+    glint?.reset();
     selected.length = fallen.length = 0;
     for (const [id, batch] of byId) {
       let dropped = 0;
@@ -1523,7 +1564,9 @@ export async function buildRoom({
       for (const p of batch) {
         // R: 64 vacated, 192 loose over a mounted print, 255 loose over empty space.
         state[p.index * 4] = p.loose ? (mountedPrint && p.role === 'pane' ? 192 : 255) : p.moved ? 64 : 0;
-        if (p.loose) dropped++;
+        if(p.loose)dropped++;
+        if(p.loose||p.ash||p.moved)glint?.lost(p);
+        if(p.ash)continue;
         if (p.shards) {
           for (const child of p.shards) {
             selected.push(child.mesh);
@@ -1548,8 +1591,7 @@ export async function buildRoom({
       const whole = intact.get(id);
       if (whole) whole.visible = !dropped && !batch.some((p) => p.bored);
       for (const p of batch) {
-        p.mesh.visible =
-          !p.shards &&
+        p.mesh.visible=!p.ash&&!p.shards&&
           (p.fitting || !whole || !whole.visible) &&
           (p.role !== 'brick' || p.loose || exposed.has(p));
         p.mesh.castShadow = p.apartment
@@ -1588,13 +1630,7 @@ export async function buildRoom({
     }
     scene.updateMatrixWorld(true);
   }
-  return {
-    parts,
-    byId,
-    selected,
-    fallen,
-    projected,
-    bindPose,
+  return {loft:studio?.loft,parts,byId,selected,fallen,projected,bindPose,
     originalView,
     shell,
     optics,

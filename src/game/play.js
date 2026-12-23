@@ -1,4 +1,5 @@
 import * as T from 'three';
+import {practicals} from '../christmas/practicals.js';
 import { packRigidSurfaces } from './packed-geometry.js';
 import { createMarks } from '../materials/spuren.js';
 import { debris } from '../physics/debris.js';
@@ -23,6 +24,7 @@ import { frameBudget } from '../render/frame-budget.js';
 import { apartmentSight } from '../render/sight.js';
 import { wetFilm } from '../materials/wet.js';
 import { crackMaterial } from '../physics/panes.js';
+import {loftStage} from '../christmas/loft-fracture.js';
 import { createStructure, stageKey } from '../physics/structure.js';
 import { createPicker } from './picking.js';
 import { controls } from './controls.js';
@@ -44,7 +46,7 @@ function lighting(scene) {
   return sample;
 }
 
-async function compileMeshes(renderer, scene, camera, meshes, target, link) {
+async function compileMeshes(renderer, scene, camera, meshes, target, link, report) {
   const sample = lighting(scene),
     batch = new T.Group();
   // A transparent two-sided material can start two links. Without the
@@ -66,6 +68,7 @@ async function compileMeshes(renderer, scene, camera, meshes, target, link) {
       renderer.setRenderTarget(null);
     }
     await link(first);
+    report?.(i/meshes.length);
   }
 }
 
@@ -97,7 +100,7 @@ async function primeSurfaces(renderer, scene, camera, variants, frame, finish) {
     } finally {
       renderer.setRenderTarget(null);
     }
-    await finish();
+    await finish(0.15);
     loadingStep('Preparing surfaces…');
     for (const source of programs.values()) {
       // Borrow the real instance buffers, even for an empty chip pool.
@@ -122,7 +125,7 @@ async function primeSurfaces(renderer, scene, camera, variants, frame, finish) {
         sample.children.length = lights;
         renderer.setRenderTarget(null);
       }
-      await finish();
+      await finish(0.15+0.35*(1-remaining/programs.size));
     }
   } finally {
     pixel.dispose();
@@ -152,7 +155,8 @@ export async function play(data, { qa, audio, pause, startup }) {
   renderer.setSize(width, height, false);
   renderer.shadowMap.type = T.PCFSoftShadowMap;
   renderer.shadowMap.autoUpdate = false;
-  const scene = new T.Scene();
+  const scene=new T.Scene();
+  scene.userData.christmas=!!data.room.studio?.christmas;
   scene.background = new T.Color(0x292e30);
   const camera = new T.PerspectiveCamera(
     T.MathUtils.radToDeg(2 * Math.atan((H * 0.5) / data.canonical.focal)),
@@ -162,15 +166,17 @@ export async function play(data, { qa, audio, pause, startup }) {
   );
   const contact = contactLighting(renderer, camera, width, height, data.room.studio?.continuous);
   await startup.checkpoint();
-  const marks = createMarks(W, H, atlas, recipe.parts, renderer);
+  const marks = createMarks(W, H, atlas, recipe.parts, renderer, recipe.capacity);
   await startup.checkpoint();
   const swing = createSwing(data.room.studio?.view, scene);
   await startup.checkpoint();
+  startup.loadMeter.room(0.35);
   startup.stage = 'room';
   const room = await buildRoom({ ...data, scene, marks, startup });
   await startup.checkpoint();
+  startup.loadMeter.room(0.7);
   startup.stage = 'physics';
-  const chips = await debris(scene, room.box, room.rear, room.optics, room.windows);
+  const chips = await debris(scene,room.box,room.rear,room.optics,room.windows,room.loft);
   const structure = await createStructure(scene, room, chips, audio, camera, startup),
     drapes = room.textiles?.drapes;
   startup.stage = 'room';
@@ -182,9 +188,9 @@ export async function play(data, { qa, audio, pause, startup }) {
   await startup.checkpoint();
   const walls = equipment ? room.parts.filter((p) => p?.role === 'wall') : [];
   const sight = equipment ? apartmentSight(room.parts, data.room.studio.model, room.scenery) : null;
-  let tool = 'axe',
-    held = null,
-    wheel;
+  const winter=data.room.studio?.christmas?practicals(scene,room.parts,data.room.studio.christmas,structure.consume,audio,pause,reduced):null;
+  let tool=winter?'cane':'axe',held=null,wheel;
+  if(winter)swing.setTool(tool,-Infinity);
   const continuous = () => tool === 'spray' || tool === 'saw' || tool === 'drill';
   const hits = [],
     history = createUndo(),
@@ -212,15 +218,27 @@ export async function play(data, { qa, audio, pause, startup }) {
   await startup.checkpoint();
   if (equipment) chips.world.step();
   await startup.checkpoint();
-  const empty = snapshot();
+  const duel=room.duel=room.loft?.visit({room,scene,stage,camera,audio,reduced,remember,update,structure,chips,winter,sight,
+    renderer,target:contact.frame,
+    get input(){return input},busy:()=>!!(current||held||drapes?.held),
+    kickProp:(contact,from)=>strike(picker.fromRay(contact,'walk'),from.clone()),
+    relight(){renderer.shadowMap.needsUpdate=true;dirty=true}});
+  const empty=snapshot();
   await startup.checkpoint();
   function snapshot() {
-    return { physics: structure.snapshot(), cloth: drapes?.snapshot(), count: hits.length, strokes };
+    return {duel:duel?.snapshot(),burn:winter?.burn.snapshot(),sugar:winter?.sugar.snapshot(),physics:structure.snapshot(), cloth: drapes?.snapshot(), count: hits.length, strokes };
   }
   function remember() {
-    const state = snapshot();
-    if (held && tool === 'spray') state.paint = marks.spray.begin();
+    // A counter-hit can interrupt a spray stroke. Finish its original delta
+    // before taking the counter-hit snapshot, not on the next trigger-up.
+    if(held?.saved){
+      if(tool==='spray')marks.spray.finish();
+      held.saved=held.painted=false;held.stroke=held.sample=held.last=null;
+    }
+    const state=snapshot();
+    if(winter&&clock-mostRecent>=6&&!structure.awake&&!chips.awake)state.settled=true;
     history.push(state);
+    return state;
   }
   let dirty = true,
     clock = 0,
@@ -265,7 +283,10 @@ export async function play(data, { qa, audio, pause, startup }) {
   }
   function restore(state) {
     stop();
+    winter?.sugar.restore(state.sugar);
     structure.restore(state.physics);
+    winter?.burn.restore(state.burn);
+    duel?.restore(state.duel);
     if (state === empty) marks.spray.clear();
     else if (state.paint) marks.spray.undo(state.paint);
     room.clearMarks();
@@ -274,6 +295,7 @@ export async function play(data, { qa, audio, pause, startup }) {
     strokes = state.strokes;
     if (summaries) summaries.length = strokes;
     marks.spray.replay(hits, (h) => {
+      if(h.rival)return;
       if (h.back) {
         room.mark(h.back);
         stages.set(h.back.key, h.back.stage);
@@ -288,9 +310,7 @@ export async function play(data, { qa, audio, pause, startup }) {
     input.halt();
     input.unstick();
     nextSlide = 0;
-    renderer.shadowMap.needsUpdate = true;
-    mostRecent = clock;
-    update();
+    renderer.shadowMap.needsUpdate=true;mostRecent=state.settled?-10:clock;update();
   }
   el('#undo').onclick = () => {
     const state = history.pop();
@@ -315,15 +335,28 @@ export async function play(data, { qa, audio, pause, startup }) {
   // successive parts. A miss never spends one of the sixteen undo slots.
   function checkpoint() {
     if (held?.saved) return;
-    remember();
-    if (held) held.saved = true;
+    const state=remember();
+    if(held&&tool==='spray')state.paint=marks.spray.begin();
+    if(held)held.saved=true;
   }
-  function strike(hit) {
+  function strike(hit,from) {
     if (!hit || hit.far) return;
-    const target = room.parts[hit.piece];
-    hit.tool = tool;
-    hit.pressure ??= 1;
-    if (held) {
+    if(hit.rival){
+      if(held?.rival||!duel.canHit(hit))return;
+      checkpoint();if(held)held.rival=true;
+      hit.tool=tool;hit.variant=current?.variant??0;
+      duel.hit(hit);
+      if(!held){
+        if(tool==='cane')winter.sugar.hit(hit);
+        swing.impact(hit);
+      }
+      hits.push(hit);mostRecent=clock;update();return;
+    }
+    const target=room.parts[hit.piece];
+    if(from)hit.from=from;
+    hit.tool=from?'mallet':tool;
+    hit.pressure??=1;
+    if(held&&!from){
       hit.inward = hit.point.clone().sub(camera.position).normalize();
       if (hit.localNormal && !hit.weave && hit.shard !== -1) {
         const saw = tool === 'saw',
@@ -334,6 +367,10 @@ export async function play(data, { qa, audio, pause, startup }) {
           const normal = n.clone().transformDirection(mesh.matrixWorld);
           const dir = new T.Vector3().setFromMatrixColumn(camera.matrixWorld, 1).projectOnPlane(normal);
           if (dir.lengthSq() < 0.001) dir.setFromMatrixColumn(camera.matrixWorld, 0).projectOnPlane(normal);
+          if(target.winter?.loft&&held.last!==hit){
+            const travel=hit.localPoint.clone().sub(held.last.localPoint).projectOnPlane(n);
+            if(travel.lengthSq()>.018**2)dir.copy(travel).transformDirection(mesh.matrixWorld);
+          }
           hit.kerf = dir.normalize();
           const local = (hit.localKerf = dir.clone().transformDirection(mesh.matrixWorld.clone().invert()));
           const t = new T.Vector3()
@@ -351,8 +388,8 @@ export async function play(data, { qa, audio, pause, startup }) {
     }
     // A running motor may score the finish before the joint gives way.
     // Weave and mortar have no rigid finish: only the completed cut counts.
-    if (hit.scoring && !hit.cut) return;
-    checkpoint();
+    if(hit.scoring&&!hit.cut)return;
+    if(from)remember();else checkpoint();
     // A seam's threads and the ragged edge of plaster also use the original
     // contact index as a seed. Retain that ordinal, not the spray history.
     hit.ordinal = hits.length + strokes;
@@ -384,8 +421,8 @@ export async function play(data, { qa, audio, pause, startup }) {
       hit.woodDepth = Math.min(size.x, size.y, size.z);
     }
     if (target.study && !target.loose) masonryContact(target, hit, hits);
-    hit.key = stageKey(hit);
-    hit.rehit = target.loose && !hit.weave;
+    hit.key=target.winter&&(target.winter.loft||target.kind==='wood')?loftStage(target,hit,hits):stageKey(hit);
+    hit.rehit=target.loose&&!hit.weave&&(!target.winter||!target.shards||(target.shards[hit.shard]?.loose??true));
     if (hit.cut && hit.role === 'wall' && !hit.masonry) {
       // A series of shallow bores cannot accumulate as blows to an entire partition.
       const { x, y, z } = hit.localPoint;
@@ -395,15 +432,23 @@ export async function play(data, { qa, audio, pause, startup }) {
     if (!hit.rehit) stages.set(hit.key, hit.stage);
     hit.electric = false;
     room.devices?.contact(hit);
-    const dx = camera.position.x - hit.point.x,
-      dz = camera.position.z - hit.point.z;
+    const origin=from??camera.position;
+    if(winter&&!target.loose&&(hit.tool==='mallet'||hit.tool==='cane')&&
+       (hit.kind==='wood'||hit.kind==='metal'||target.winter?.type==='vessel')){
+      hit.drive=hit.point.clone().sub(origin).transformDirection(target.mesh.matrixWorld.clone().invert());
+    }
+    const food=target.winter;
+    if(!hit.inward&&food&&(food.key.startsWith('feast-')||food.loft&&target.stockKind==='bread'&&
+        (food.type==='carving'||food.type==='produce')))
+      hit.inward=hit.point.clone().sub(origin).normalize();
+    const dx=origin.x-hit.point.x,dz=origin.z-hit.point.z;
     const distance = Math.hypot(dx, dz);
     hit.nx = distance ? dx / distance : 0;
     hit.nz = distance ? dz / distance : 1;
     const before = structure.lightLevel;
-    hit.variant = current?.variant ?? 0;
+    hit.variant=from?0:current?.variant??0;
     structure.strike(hit);
-    const back = !held && target.apartment && chairContact(room, hit, camera.position);
+    const back=!from&&!held&&target.apartment && chairContact(room, hit, camera.position);
     if (back) {
       hit.back = back;
       back.key = stageKey(back);
@@ -415,7 +460,8 @@ export async function play(data, { qa, audio, pause, startup }) {
       chips.emit(back, clock);
       renderer.shadowMap.needsUpdate = true;
     }
-    if (!held) {
+    if(!from&&!held){
+      if(tool==='cane')winter.sugar.hit(hit);
       swing.impact(hit);
       input.impact(hit.variant);
     }
@@ -427,8 +473,8 @@ export async function play(data, { qa, audio, pause, startup }) {
       renderer.shadowMap.needsUpdate = true;
     if (hit.kind !== 'unknown') {
       if (!hit.rehit && (hit.filling || (hit.kind === 'metal' && !hit.broken)))
-        hit.inward = hit.point.clone().sub(camera.position).normalize();
-      room.mark(hit, clock);
+        hit.inward=hit.point.clone().sub(origin).normalize();
+      room.mark(hit,clock);
       if (hit.wetRag) structure.squeeze(target, hit);
       chips.emit(hit, clock);
     }
@@ -450,7 +496,16 @@ export async function play(data, { qa, audio, pause, startup }) {
     if (painting ? held.elapsed < 1 / 60 : held.elapsed < 0) return;
     const hit = picker.at(0.5, 0.5, mode);
     const exposure = held.elapsed;
-    held.elapsed = painting ? 0 : Math.min(0, held.elapsed - (tool === 'saw' ? 0.09 : 0.165));
+    held.elapsed=painting?0:Math.min(0,held.elapsed-(tool==='saw'?.09:.165));
+    if(hit?.rival){
+      held.last=held.sample=null;
+      if(painting){
+        hand.copy(hit.normal).transformDirection(camera.matrixWorldInverse);
+        if(hand.z<0)hand.negate();
+        swing.contactLoad(camera.position.distanceTo(hit.point),false,hand);
+      }
+      strike(hit);return;
+    }
     if (!hit || hit.far) {
       held.last = null;
       held.sample = null;
@@ -477,9 +532,11 @@ export async function play(data, { qa, audio, pause, startup }) {
       const path = held.stroke.paint;
       deposit(sample, prev, held, exposure);
       if (!path.length) return;
-      if (!held.saved) {
+      if(!held.painted){
         checkpoint();
-        if (summaries) {
+        held.painted=true;
+        if(target.winter?.type==='roast')audio.mist(hit.pan??0);
+        if(summaries){
           const { id, role, bay, piece, kind, study } = hit;
           summaries.push({ id, role, bay, piece, kind, study, tool, effect: 'Fresh paint', broken: 0,
             order: hits.length + strokes, samples: 0 });
@@ -495,13 +552,14 @@ export async function play(data, { qa, audio, pause, startup }) {
     audio.motor(tool, true);
     advanceContact(held, hit, tool);
     strike(hit);
-    if (!held) return; // Moving out of a newly exposed obstacle can release the trigger.
+    if(!held)return;
+    if(!hit.scoring&&room.parts[hit.piece].winter?.loft)held.last=null;
     // A completed slit frees the bar even when no rigid piece fell away.
     const slit = tool === 'saw' && hit.weave && !hit.scoring;
     swing.contactLoad(0.4 + (0.6 * hit.pressure) / held.threshold, !!(hit.broken || slit));
   }
   function begin(aim, at = performance.now()) {
-    if (drapes?.held || held || wheel?.open) return;
+    if(drapes?.held||held||wheel?.open||duel?.lost||duel?.guarding||duel?.waiting)return;
     if (continuous()) {
       if (tool === 'spray') can.interrupt();
       held = { elapsed: tool === 'spray' ? 1 / 60 : 0, pressure: 0, saved: false };
@@ -557,7 +615,7 @@ export async function play(data, { qa, audio, pause, startup }) {
     caption?.remove();
   }
   function setTitle({ genre, title, failed }) {
-    caption.textContent = failed ? 'Music unavailable' : `${genre === 'drill' ? 'Drill' : 'West Coast'} · ${title}`;
+    caption.textContent = failed ? 'Music unavailable' : `${genre==='christmas'?'Christmas':genre==='drill'?'Drill':'West Coast'} · ${title}`;
   }
   function nextTrack() {
     if (!caption) {
@@ -593,7 +651,7 @@ export async function play(data, { qa, audio, pause, startup }) {
   if (clothHelp) clothHelp.hidden = !drapes;
   if (equipment) {
     for (const tip of document.querySelectorAll('#tool-help,#touch-tool-help')) tip.hidden = false;
-    wheel = createToolWheel({
+    wheel=createToolWheel({winter:!!winter,
       stage,
       canvas,
       can,
@@ -667,7 +725,7 @@ export async function play(data, { qa, audio, pause, startup }) {
               paintCache: marks.stats(),
               paintBytes: marks.spray.bytes,
               paintLayers: marks.spray.layers,
-              paintCapacity: marks.spray.ink.value.image.depth,
+              paintCapacity:marks.spray.ink.value.image.depth,bodies:chips.world.bodies.len(),colliders:chips.world.colliders.len(),
               recovering: pause.recovering,
               ...renderer.info.memory,
             },
@@ -686,8 +744,7 @@ export async function play(data, { qa, audio, pause, startup }) {
                 instrument,
                 tool,
                 pressure,
-                samples,
-                study,
+                samples,study,zone,side,
               }) => ({
                 id,
                 role,
@@ -702,8 +759,7 @@ export async function play(data, { qa, audio, pause, startup }) {
                 instrument,
                 tool,
                 pressure,
-                samples,
-                study,
+                samples,study,zone,side,
               }),
             ),
             phase: current ? (current.landed ? 'recovery' : 'swing') : 'ready',
@@ -722,8 +778,7 @@ export async function play(data, { qa, audio, pause, startup }) {
           };
   }
 
-  let poseTime = 0,
-    lastPose = 0,
+  let lastWinter=0,poseTime=0,lastPose=0,
     nextReticle = 0,
     reticlePending = false;
   const showArm = () => !drapes?.held;
@@ -737,7 +792,8 @@ export async function play(data, { qa, audio, pause, startup }) {
     // Keep the picking surface current even on a skipped draw. A restored
     // rug needs new bounds, but moving threads alone need no light-field rebuild.
     relight ||= renderer.shadowMap.needsUpdate;
-    if (room.textiles?.tick(clock)) renderer.shadowMap.needsUpdate = true;
+    if(room.textiles?.tick(clock))renderer.shadowMap.needsUpdate=true;
+    structure.weave?.();
   }
   function prepareView() {
     if (relight) data.room.studio?.updateLight?.(room.selected);
@@ -745,6 +801,8 @@ export async function play(data, { qa, audio, pause, startup }) {
     sight?.prepare(camera);
   }
   function renderScene(mist) {
+    duel?.draw(camera);
+    winter?.update(camera,reduced.matches?0:poseTime);
     const lit = room.shell.visible;
     if (lit) {
       prepareView();
@@ -762,14 +820,30 @@ export async function play(data, { qa, audio, pause, startup }) {
       if (mist) scene.remove(mist);
     }
   }
-  function renderRoom(mist) {
+  function composite(){
+    contact.finish(input.gait.travel,winter?.gas.visible?winter.gas:null,duel?.effects);
+  }
+  const upright=room.loft?new T.Quaternion():null;
+  function renderRoom(mist){
+    const blow=input.gait.blow;
+    if(!blow||reduced.matches)return drawRoom(mist);
+    upright.copy(camera.quaternion);
+    const y=camera.position.y;
+    camera.position.y-=blow.dip+blow.fall;
+    camera.rotateZ(blow.roll);
+    if(blow.fall)camera.rotateX(.28*blow.fall);
+    camera.updateMatrixWorld();
+    try{drawRoom(mist)}
+    finally{camera.position.y=y;camera.quaternion.copy(upright);camera.updateMatrixWorld()}
+  }
+  function drawRoom(mist){
     renderScene(mist);
-    if (room.shell.visible) contact.finish(input.gait.travel);
+    if (room.shell.visible) composite();
   }
   function render(age, redrawRoom = true) {
     const arm = showArm(),
       mist = arm && poseArm(age);
-    if (!redrawRoom) contact.resolve();
+    if(!redrawRoom)contact.resolve(duel?.effects?.water);
     else if (arm && held && tool === 'saw') swing.withVibration(camera, renderRoom);
     else renderRoom(mist);
     if (arm) swing.draw(renderer);
@@ -806,7 +880,9 @@ export async function play(data, { qa, audio, pause, startup }) {
       wake();
       return;
     }
-    input.step(dt);
+    if(duel?.lost)input.fall(dt);else input.step(dt);
+    if(duel?.step(dt))dirty=true;
+    if(duel?.lost&&(current||held)){release();current=queued=null;swing.reset()}
     poseTime += dt;
     if (tool === 'spray') can.step(poseTime, dt, !!held);
     let age = current ? Math.max(0, (at - current.at) * 0.001) : Infinity;
@@ -833,7 +909,8 @@ export async function play(data, { qa, audio, pause, startup }) {
       if (before !== structure.count) update();
       // The elapsed interval ends at this frame's contact. Advance the
       // old world first: a new shard must not fall during the backswing.
-      if (held) sustain(dt);
+      winter?.sugar.step(dt);
+      if(held)sustain(dt);
       const contactNow = current && !current.landed && age >= swing.contact;
       if (contactNow) {
         current.landed = true;
@@ -867,6 +944,17 @@ export async function play(data, { qa, audio, pause, startup }) {
       posePending = true;
       if (dirty || usingTool || structure.awake) reticlePending = true;
       dirty = false;
+    }
+    if(winter){
+      const burn=winter.burn,rev=burn.revision;
+      burn.supply(duel?.effects?.water);
+      if(burn.advance(dt,1)){
+        renderer.shadowMap.needsUpdate=reticlePending=true;update();
+      }
+      duel?.alert();
+      if(rev!==burn.revision||!reduced.matches&&at-lastWinter>=32.8){
+        roomPending=posePending=true;lastWinter=at;
+      }
     }
     // Only presentation is paced. Never skip a contact, a solver step, the
     // final settled pose, or a reticle update because the GPU is behind.
@@ -915,9 +1003,11 @@ export async function play(data, { qa, audio, pause, startup }) {
   async function drawApartment(signal, restoring, progress) {
     const studio = data.room.studio;
     const checkpoint = () => startup.checkpoint(signal);
-    async function finish() {
+    const meter=startup.loadMeter?.graphics(signal);
+    async function finish(light) {
       await finishDraw(renderer, signal, startup);
       progress();
+      if(light!==undefined)meter?.light(light);
       await checkpoint();
     }
     async function link(first) {
@@ -960,7 +1050,8 @@ export async function play(data, { qa, audio, pause, startup }) {
     room.textiles.prime(variants, crack);
     async function preparePrograms() {
       await checkpoint();
-      await compileMeshes(renderer, scene, camera, variants.children, contact.frame, link);
+      await compileMeshes(renderer, scene, camera, variants.children, contact.frame, link,
+        meter&&(ratio=>meter.shader(0.74*ratio)));
       // Move the first frustum test's vertex scans out of the six-way probe.
       // Never open a hidden brick or a dormant fracture for this.
       const bounds = new Set(),
@@ -971,11 +1062,14 @@ export async function play(data, { qa, audio, pause, startup }) {
         if (mesh.frustumCulled && !mesh.isInstancedMesh && !mesh.geometry.boundingSphere)
           bounds.add(mesh.geometry);
       });
+      let settled=0;
       for (const geometry of bounds) {
         geometry.computeBoundingSphere();
         await checkpoint();
+        if(meter)meter.shader(0.74+0.08*++settled/bounds.size);
       }
-      await compileMeshes(renderer, scene, camera, extra, contact.frame, link);
+      await compileMeshes(renderer, scene, camera, extra, contact.frame, link,
+        meter&&(ratio=>meter.shader(0.82+0.1*ratio)));
       await swing.prepare((rig, eye) => {
         const tools = [];
         rig.traverseVisible((mesh) => {
@@ -983,15 +1077,17 @@ export async function play(data, { qa, audio, pause, startup }) {
         });
         return compileMeshes(renderer, rig, eye, tools, null, link);
       });
+      meter?.shader(0.98);
       const first = renderer.info.programs.length;
       contact.compile();
       await link(first);
+      meter?.shader(1);
     }
     try {
       // Decoders can overlap linking. No render target or borrowed mesh
       // remains bound across a yield, a pause, or a graphics reset.
       await Promise.all([
-        studio.images.upload(renderer, signal, progress, startup).then(() => loadingStep('Preparing materials…')),
+        studio.images.upload(renderer, signal, progress, startup, meter).then(() => loadingStep('Preparing materials…')),
         preparePrograms(),
       ]);
       await checkpoint();
@@ -1007,17 +1103,21 @@ export async function play(data, { qa, audio, pause, startup }) {
       await checkpoint();
       await primeSurfaces(renderer, scene, camera, variants, contact.frame, finish);
       loadingStep('Lighting the room…');
-      await capture(sight, finish);
-      await finish();
+      let faces=0;
+      await capture(sight, async()=>{
+        await finish();
+        meter?.light(0.5+0.3*Math.min(1,++faces/6));
+      });
+      await finish(0.85);
       // The room can finish offscreen before the contact and hand passes.
       // The two canvas draws must stay together: rAF can discard the buffer.
       const arm = showArm();
       renderScene(arm && poseArm(Infinity));
       renderer.setRenderTarget(null);
-      await finish();
-      contact.finish(input.gait.travel);
+      await finish(0.95);
+      composite();
       if (arm) swing.draw(renderer);
-      await finish();
+      await finish(1);
     } finally {
       film.material.uniforms.film.value.dispose();
       film.geometry.dispose();
@@ -1050,6 +1150,5 @@ export async function play(data, { qa, audio, pause, startup }) {
     updateSurfaces();
     render(Infinity);
   }
-  el('#start').textContent = '';
   wake();
 }

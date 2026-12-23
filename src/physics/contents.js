@@ -1,10 +1,11 @@
 import * as T from 'three';
 import R from '@dimforge/rapier3d-compat';
+import {catchLamps} from '../christmas/loose-light.js';
 import { createRng } from '../util/rng.js';
 
 // Portion, release window (60 Hz steps), drag, rebound. One finite helping
 // per package within the shared debris budget, not another physics world.
-const portions = {
+const portions={drink:[14,5,1.4,.018],
   crisp: [12, 4, 1.83, 0.21],
   playingCard: [9, 11, 1.13, 0.01],
   cereal: [44, 34, 0.91, 0.28],
@@ -22,7 +23,7 @@ const portions = {
 
 // Width, thickness and length of loose material in metres. Thin leaves
 // keep their curl in flight, with an independent orientation per body.
-const fillings = {
+const fillings={drink:[.008,.005,.012,0xad4c18],
   note: [0.068, 0.0006, 0.071, 0xf3df75],
   page: [0.113, 0.0006, 0.15, 0xf6efd8],
   peel: [0.016, 0.0028, 0.033, 0xf98c0b],
@@ -33,7 +34,7 @@ const fillings = {
 };
 
 function looseShape([w, h, d], kind) {
-  if (kind === 'pulp') {
+  if(kind==='pulp'||kind==='drink'){
     // A wet clump tapers into the membrane at one end.
     const g = new T.IcosahedronGeometry(0.54, 1),
       p = g.attributes.position;
@@ -122,7 +123,7 @@ function turned(cell) {
   return g;
 }
 
-function batch(kind, sample, limit) {
+function batch(kind,sample,limit,winter) {
   // Reuse the authored card faces, bent crisps and toasted rings in bind
   // coordinates. The exemplar may already be elsewhere, loose or broken.
   const cell = kind === 'cell',
@@ -136,11 +137,11 @@ function batch(kind, sample, limit) {
         ? {
             color: kind === 'peel' ? 0xffffff : stock[3],
             vertexColors: kind === 'peel',
-            roughness: kind === 'pulp' ? 0.16 : kind === 'peel' ? 0.39 : 0.81,
+            roughness: kind==='pulp'||kind==='drink' ? .16 : kind === 'peel' ? 0.39 : 0.81,
           }
         : { vertexColors: true, roughness: cell ? 0.36 : 0.84, metalness: cell ? 0.47 : 0 },
   );
-  const mesh = new T.InstancedMesh(geometry, mat, limit);
+  const mesh = new T.InstancedMesh(geometry,catchLamps(mat,winter),limit);
   mesh.name = kind;
   mesh.count = 0;
   mesh.frustumCulled = false;
@@ -152,10 +153,13 @@ function batch(kind, sample, limit) {
 export function createSpill(scene, groups, limit, add) {
   const euler = new T.Euler(),
     rotation = new T.Quaternion();
-  return function spill(world, hit, frame) {
+  const winter=scene.userData.christmas;
+  if(winter)for(const kind of ['drink','peel'])
+    scene.add(groups[kind+0]=batch(kind,null,limit,winter));
+  return function spill(world,hit,frame){
     const { kind, origin, samples } = hit.spill,
       { nx, nz } = hit;
-    const [count, window, drag, bounce] = portions[kind],
+    const [portion, window, drag, bounce] = portions[kind], count=hit.spill.count??portion,
       rng = createRng(hit.seed + 109);
     const stock = fillings[kind],
       card = kind === 'playingCard' || kind === 'page' || kind === 'note',
@@ -170,13 +174,13 @@ export function createSpill(scene, groups, limit, add) {
         sample = samples?.[variant];
       const key = (grain ? 'toastedLoop' : kind) + variant;
       if (!groups[key]) {
-        groups[key] = batch(kind, sample, limit);
+        groups[key]=batch(kind,sample,limit,winter);
         scene.add(groups[key]);
       }
       const phase = j / (count - 1),
         fan = 2 * phase - 1,
         angle = 2 * Math.PI * rng();
-      const scale = card || cell || swab ? 1 : stock ? 0.44 + 0.89 * rng() : 0.81 + 0.35 * rng();
+      const scale=(hit.spill.scale??1)*(card||cell||swab ? 1 : stock ? .44+.89*rng() : .81+.35*rng());
       const size = stock
         ? new T.Vector3(...stock).multiplyScalar(scale)
         : sample

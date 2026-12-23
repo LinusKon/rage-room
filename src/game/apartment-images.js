@@ -40,7 +40,7 @@ function put(renderer, map, image) {
 // Keep each transfer within 4 MiB. The source stays in the decoder: no
 // canvas, resampling, colour conversion or second full-size pixel buffer.
 const stripPixels = 1024 * 1024;
-async function uploadStrips(renderer, map, bitmap, signal, progress, startup) {
+async function uploadStrips(renderer, map, bitmap, signal, progress, startup, stripes, unit) {
   const { width, height } = bitmap;
   const rows = Math.floor(stripPixels / width);
   // Let Three allocate the original sRGB storage, mip chain and sampler.
@@ -69,6 +69,7 @@ async function uploadStrips(renderer, map, bitmap, signal, progress, startup) {
     }
     await finishDraw(renderer, signal, startup);
     progress();
+    stripes?.(unit*count/height);
   }
 }
 
@@ -107,10 +108,11 @@ export function apartmentImages(textures, url, normals = new Set()) {
       entry.blob = await download(entry.href, (response) => response.blob());
     });
   }
-  function upload(renderer, signal, progress, startup) {
+  function upload(renderer, signal, progress, startup, meter) {
     // Each decoder reuses its own staging planes. Packing can yield halfway
     // through an image without the other decoder overwriting those pixels.
     let count = 0;
+    const unit=1/entries.length;
     async function split(bitmap, map, blue, scratch) {
       const { width, height } = bitmap, n = width * height;
       if (!scratch.bytes || scratch.bytes.length < 4 * n) scratch.bytes = new Uint8Array(4 * n);
@@ -157,11 +159,12 @@ export function apartmentImages(textures, url, normals = new Set()) {
         // Oversized images still need Three's device-specific size handling.
         if (map.colorSpace === SRGBColorSpace && bitmap.width * bitmap.height > stripPixels &&
             Math.max(bitmap.width, bitmap.height) <= renderer.capabilities.maxTextureSize) {
-          await uploadStrips(renderer, map, bitmap, signal, progress, startup);
+          await uploadStrips(renderer, map, bitmap, signal, progress, startup, meter?.texture, unit);
         } else {
           if (blue) await split(bitmap, map, blue, scratch);
           else put(renderer, map, bitmap);
           progress();
+          meter?.texture(unit);
         }
         if (++count % 8 === 0) loadingStep(`Applying textures · ${count} / ${entries.length}`);
       } finally {

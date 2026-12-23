@@ -541,7 +541,20 @@ export function createMobility(room, chips, audio, clinks) {
     sliding.add(g);
     return false;
   }
-  function limit(axis, amount, player, shift = 0) {
+  const nearby=[];
+  function sweepStack(dx,dz){
+    const {min,max}=extent;
+    const x0=min.x+Math.min(dx,0),x1=max.x+Math.max(dx,0);
+    const z0=min.z+Math.min(dz,0),z1=max.z+Math.max(dz,0);
+    nearby.length=0;
+    for(const p of room.parts){
+      if(!p||p.drape||p.loose||p.free)continue;
+      const b=p.box;
+      if(b.max.x<x0||b.min.x>x1||b.max.z<z0||b.min.z>z1||b.max.y<min.y||b.min.y>max.y)continue;
+      if(!carried.has(p.id))nearby.push(p);
+    }
+  }
+  function limit(axis,amount,player,shift=0){
     if (!amount) return 0;
     const other = axis === 'x' ? 'z' : 'x';
     const end = amount > 0 ? 'max' : 'min',
@@ -577,7 +590,7 @@ export function createMobility(room, chips, audio, clinks) {
               amount = shorten(gap - Math.sign(amount) * (Math.sqrt(radius * radius - d * d) + 1e-6));
           }
         }
-        for (const q of room.parts) {
+        for(const q of room.loft?nearby:room.parts){
           if (!amount) return 0;
           if (!q || q.drape || q.loose || q.free || carried.has(q.id) || q.id === p.parent) continue;
           const b = q.box;
@@ -611,6 +624,7 @@ export function createMobility(room, chips, audio, clinks) {
       }
       // The second sweep starts from the result of the first. Independent sweeps
       // against the starting box would let a diagonal step cross a corner.
+      if(room.loft)sweepStack(s.x*t,s.z*t);
       step.x = limit('x', s.x * t, player);
       step.z = limit('z', s.z * t, player, step.x);
       if (step.lengthSq() < 1e-12) {

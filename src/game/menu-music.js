@@ -1,6 +1,6 @@
 // The game inherits the preference, not autoplay permission. A suspended
 // context needs an Enable click, even when the game should start with sound.
-export function createMenuMusic(button, sound, render, signal) {
+export function createMenuMusic(button,sound,render,signal,editions) {
   let enabled = history.state?.sound !== false;
   sound.setAttribute('aria-pressed', String(enabled));
   if (!window.AudioContext) {
@@ -10,18 +10,24 @@ export function createMenuMusic(button, sound, render, signal) {
   }
 
   let context, gain, source, buffer;
-  let rendering = false, failed = false;
+  let rendering = false, failed = false, revision = 0;
+  editions?.addEventListener('change',()=>{
+    revision++;
+    source?.stop();source?.disconnect();source=null;buffer=null;
+    rendering=failed=false;update();
+  }, {signal});
   const options = { signal };
   const active = () => enabled && !document.hidden && context?.state === 'running';
 
   async function prepare() {
+    const issued=revision;
     rendering = true;
     try {
       const score = await render(signal, context);
-      if (signal.aborted) return;
+      if (signal.aborted||issued!==revision) return;
       buffer = score;
     } catch (error) {
-      if (signal.aborted) return;
+      if (signal.aborted||issued!==revision) return;
       failed = true;
       console.warn('Menu music', error);
     }

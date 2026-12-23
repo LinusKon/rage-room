@@ -121,9 +121,25 @@ export function apartmentSight(parts, model, scenery) {
   }
   for (const mesh of batches) fixed.push(mesh);
   panels.sort((a, b) => a.side - b.side || a.plane - b.plane || a.left - b.left);
-  const spans = [],
-    bounds = new Box3(),
-    eye = new Vector3();
+  let twoFloors=false;
+  const dividers=[];
+  function attach(rows,backing){
+    const first=fixed.length;twoFloors=true;
+    fixed.push(...backing);
+    for(const mesh of backing)if(mesh.userData.wingDivider){
+      const {min,max}=mesh.geometry.boundingBox;
+      dividers.push({side:true,plane:(min.x+max.x)/2,left:min.z,right:max.z,bottom:min.y,top:max.y});
+    }
+    const additions=new Set();
+    for(const p of rows){
+      if(!p.base.transparent)p.mesh.renderOrder=-1;
+      fixed.push(p.mesh);
+      if(p.mesh.userData.batch)additions.add(p.mesh.userData.batch);
+    }
+    fixed.push(...additions);
+    return ()=>{fixed.length=first;dividers.length=0;twoFloors=false};
+  }
+  const spans=[],bounds=new Box3(),eye=new Vector3();
   function inView({ min, max }) {
     for (const { normal, constant } of frustum.planes) {
       if (maxProjection(min, max, normal.x, normal.y, normal.z, constant) < 0) return false;
@@ -177,7 +193,7 @@ export function apartmentSight(parts, model, scenery) {
         continue;
       const y0 = min.y - eye.y,
         y1 = max.y - eye.y;
-      if (eye.y + Math.min(y0 * a, y0 * b) > 0.002 && eye.y + Math.max(y1 * a, y1 * b) < wall.top - 0.002)
+      if (eye.y + Math.min(y0*a,y0*b)>wall.bottom+.002 && eye.y + Math.max(y1 * a, y1 * b) < wall.top - 0.002)
         return true;
     }
     return false;
@@ -188,7 +204,14 @@ export function apartmentSight(parts, model, scenery) {
     frustum.setFromProjectionMatrix(
       clip.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse),
     );
-    spans.length = 0;
+    spans.length=0;
+    if(twoFloors&&eye.y>2.88){
+      for(const w of dividers){
+        w.origin=eye.x;w.across=eye.z;w.distance=w.plane-eye.x;
+        if(Math.abs(w.distance)>.06)spans.push(w);
+      }
+      return;
+    }
     for (const w of panels) {
       const origin = w.side ? eye.x : eye.z,
         distance = w.plane - origin;
@@ -212,7 +235,7 @@ export function apartmentSight(parts, model, scenery) {
       )
         prev.right = w.right;
       else {
-        const span = (w.span ??= { side: w.side, plane: w.plane, left: w.left, top: w.top });
+        const span = (w.span ??= { side: w.side, plane: w.plane, left:w.left,bottom:0,top:w.top });
         span.origin = origin;
         span.across = w.side ? eye.z : eye.x;
         span.distance = distance;
@@ -257,7 +280,8 @@ export function apartmentSight(parts, model, scenery) {
       const box = mesh.geometry.boundingBox;
       if (!box) continue;
       const b = surfaceBounds(box, mesh.matrix, bounds);
-      if (!inView(b) || occluded(b)) hide(mesh);
+      if(!inView(b)||occluded(b)||twoFloors&&(
+        eye.x<2.36&&eye.y<2.74&&b.min.y>=2.76||eye.x<4.32&&eye.y>2.88&&b.max.y<=2.74))hide(mesh);
     }
   }
   function restore() {
@@ -265,5 +289,5 @@ export function apartmentSight(parts, model, scenery) {
     hidden.length = 0;
     for (const street of city) street.restore();
   }
-  return { prepare, occluded, cull, cullSurfaces, restore };
+  return {attach,prepare,occluded,cull,cullSurfaces,restore};
 }

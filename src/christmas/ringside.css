@@ -1,0 +1,58 @@
+.ringside{position:absolute;inset:0;pointer-events:none;font-family:'Helvetica Neue',Helvetica,Arial,sans-serif;color:#fff}
+.ringside .duel-flash{position:absolute;inset:0;background:radial-gradient(ellipse at center,transparent 17%,#6d0e0e3d 51%,#670a04 100%)}
+.ringside .duel-score,.ringside output{position:absolute;left:50%;transform:translateX(-50%);background:#180e0bca;backdrop-filter:blur(13px);border:1px solid #ffe4b933;box-shadow:0 4px 24px #10080630}
+.ringside .duel-score{display:flex;align-items:center;gap:18px;top:max(18px,env(safe-area-inset-top));border-radius:14px;padding:11px 16px 13px;font-size:13px;font-weight:560}
+.ringside .duel-score div{display:grid;gap:5px;min-width:0}
+.ringside .duel-score .rival{text-align:right;opacity:.67}
+.ringside .duel-score .focus{opacity:1}
+.ringside .duel-score .rival[hidden]{display:none}
+.ringside .duel-score .boxer meter::-webkit-meter-optimum-value{background:#8cdbd0}
+.ringside .duel-score .boxer meter::-moz-meter-bar{background:#8cdbd0}
+.ringside .duel-score .finale span{color:#ffe5aa;white-space:nowrap}
+.ringside .duel-score .finale meter::-webkit-meter-optimum-value{background:#ff865e}
+.ringside .duel-score .finale meter::-moz-meter-bar{background:#ff865e}
+.ringside .duel-number{font:italic 23px Georgia,serif;color:#ffe6ac}
+.ringside .duel-hint{position:absolute;top:calc(100% + 6px);left:50%;transform:translateX(-50%);width:max-content;max-width:82vw;padding:7px 12px;border-radius:9px;background:#180e0be6;color:#ffdf9a;text-align:center;font-size:clamp(14px,1.1vw,18px)}
+.ringside .duel-score.offer{padding:0;gap:0}
+.ringside .offer .duel-hint{position:static;transform:none;background:none}
+.ringside .offer>div,.ringside .offer .duel-number{display:none}
+.ringside .incoming .duel-hint{color:#ffb595;overflow:hidden}
+.ringside .incoming .duel-hint::after{content:'';position:absolute;inset:auto 0 0;height:3px;background:#ff865e;transform:scaleX(var(--loaded))}
+.ringside meter{display:block;appearance:none;width:clamp(62px,13vw,155px);height:5px;border:none;border-radius:1px;background:#ffffff29;overflow:hidden}
+.ringside meter::-webkit-meter-bar{background:none;border:0;height:5px}
+.ringside meter::-webkit-meter-optimum-value{background:#ebc583}
+.ringside div:first-child>meter::-webkit-meter-optimum-value{background:#fff6e4}
+.ringside meter::-moz-meter-bar{background:#ebc583}
+.ringside .critical div:first-child{color:#ffb196}
+.ringside .critical div:first-child>meter::-webkit-meter-optimum-value{background:#ff885f}
+.ringside .critical div:first-child>meter::-moz-meter-bar{background:#ff885f}
+.ringside .struck,.ringside .incoming .focus,.ringside .incoming .duel-number{color:#ffac81}
+.ringside .blocking{border-color:#ffda8d;box-shadow:0 0 19px #ffc65b47}
+.ringside .deflected{background:radial-gradient(ellipse at center,transparent 35%,#ffda814d 80%,#fff0ca 100%)}
+.ringside output{bottom:max(10%,env(safe-area-inset-bottom));max-width:84%;width:max-content;border-radius:10px;padding:9px 15px;text-align:center;font-size:clamp(15px,1.3vw,21px);line-height:1.3;text-wrap:balance}
+.ringside output span{display:block}
+/* R announces the track. Keep the health bars and the attack warning clear. */
+.ringside:has(.duel-score:not([hidden])) ~ #radio-title{top:auto!important;bottom:max(12px,env(safe-area-inset-bottom))}
+@media(orientation:landscape){
+  .ringside:has(.duel-score:not([hidden])):has(~ #radio-title) output{bottom:max(10%,calc(50px + env(safe-area-inset-bottom)))}
+}
+.ringside output span:not(:empty)+span:not(:empty){margin-top:.22em;color:#ffe5b8}
+.ringside .duel-touch{position:absolute;right:calc(19px + env(safe-area-inset-right));bottom:calc(24px + env(safe-area-inset-bottom));display:grid;justify-items:end;gap:7px}
+.ringside .duel-touch button{min-width:88px;min-height:48px;padding:0 14px;pointer-events:auto;touch-action:none;user-select:none;font:600 15px/1 'Helvetica Neue',Arial,sans-serif;color:#ffe6ac;background:#201510d9;border:1px solid #ffe4b966;border-radius:26px}
+.ringside .duel-touch button:is([aria-pressed=true],:active){color:#301909;background:#ffe6ac}
+.game:not([data-state=running]) .duel-touch,.choosing-tool .duel-touch{display:none}
+@media(orientation:landscape) and (any-pointer:coarse){.ringside output{max-width:calc(100% - 328px);bottom:max(8px,env(safe-area-inset-bottom))}.ringside .duel-score{gap:8px;top:6px;padding:6px 9px;font-size:12px}.ringside meter{width:clamp(50px,9vw,118px)}}
+.ringside.too-hot{box-shadow:inset 0 0 clamp(38px,10vmin,96px) #fe460572}
+.ringside .duel-heat{position:absolute;top:max(16px,env(safe-area-inset-top));left:50%;transform:translateX(-50%);width:max-content;max-width:50vw;padding:8px 13px;border-radius:9px;border:1px solid #e993568a;background:#381b0deb;color:#ffd49d;font-size:clamp(14px,1.15vw,18px);font-weight:600;text-align:center}
+@media(max-width:900px){.ringside .duel-heat{top:calc(62px + env(safe-area-inset-top));max-width:84vw}}
+.ringside [hidden]{display:none}
+@media(max-width:570px){.ringside .duel-score{top:62px;gap:14px;padding:7px 11px 9px}.ringside output{bottom:24%}}
+/* At arm's length the warning would cover the attacker's eyes. Stack it
+   below the tools, clear of both the sight line and the left thumb. */
+@media(orientation:landscape) and (max-height:540px){
+  .ringside .duel-score:not(.offer){left:max(14px,env(safe-area-inset-left));top:calc(max(14px,env(safe-area-inset-top)) + 52px);transform:none;gap:9px;padding:7px 10px;font-size:12px}
+  .ringside .duel-number{display:none}
+  .ringside meter{width:clamp(48px,8.2vw,94px)}
+  .ringside .finale meter{width:100%}
+  .ringside .duel-score:not(.offer) .duel-hint{left:0;transform:none;max-width:34vw;text-align:left;text-wrap:balance}
+}

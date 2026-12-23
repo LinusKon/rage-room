@@ -96,13 +96,14 @@ document.querySelector('#quick-play').onclick = async (event) => {
   });
 
   try {
-    await foyer.enter(event, audio, loading);
+    await foyer.enter(event, audio, loading, startup);
     await startup.checkpoint();
     startup.stage = 'modules';
     const { launch } = await readyWithin(import('./game/session.js'), startup);
     await launch(audio, pause, startup);
     await startup.checkpoint();
     pause.start();
+    startup.loadMeter.complete();
   } catch (error) {
     if (startup.signal.aborted) return;
     startup.abort();

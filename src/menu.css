@@ -190,7 +190,7 @@ body.in-game {
   outline: 2px solid #fff;
   outline-offset: 3px;
 }
-:where(.game) svg:not(.loading-mug) {
+:where(.game) svg:not(.loading-prop) {
   width: 20px;
   height: 20px;
   fill: none;
@@ -865,7 +865,7 @@ body:has(dialog[open]) {
   border-color: #ffffff29;
   opacity: 1;
 }
-#start:has(.loading-mug) {
+#start:has(.loading-prop) {
   justify-items: center;
   gap: clamp(3px, 1.5svh, 14px);
   color: #f1ffd2;
@@ -875,7 +875,7 @@ body:has(dialog[open]) {
   font-weight: 550;
   background: radial-gradient(ellipse at 50% 45%, #332620, #110e11 66%);
 }
-#start:has(.loading-mug):after {
+#start:has(.loading-prop):after {
   display: none;
 }
 #start .room-step {
@@ -884,16 +884,16 @@ body:has(dialog[open]) {
   font-variant-numeric: tabular-nums;
   letter-spacing: 0;
 }
-#start .loading-mug {
+#start .loading-prop {
   position: relative;
   width: min(85vw, 47svh, 338px);
   aspect-ratio: 300/210;
 }
-#start .loading-mug div {
+#start .loading-prop div {
   position: absolute;
   inset: 0;
 }
-#start .loading-mug svg {
+#start .loading-prop svg {
   display: block;
   width: 100%;
   height: 100%;

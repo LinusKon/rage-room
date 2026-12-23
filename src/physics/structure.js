@@ -7,6 +7,8 @@ import { createMechanisms } from './mechanisms.js';
 import { motorThreshold } from './tool-contact.js';
 import { stock, bodyWeight, surface, weigh, pointImpulse, obliqueHull } from './contact-stock.js';
 import { fracturePiece } from './breakup.js';
+import {blankOf} from '../christmas/blank.js';
+import {imprint,pressWood} from '../christmas/wood-set.js';
 import { furnitureBoard, gouge } from './timber.js';
 import { paneFragments, paneCracks, paneLimit, releasePane, createPaneWaves } from './panes.js';
 import { brittleRelease } from './brittle.js';
@@ -28,7 +30,7 @@ const density = {
   paper: 75,
 };
 const maxExtra = 192;
-const glazed = (p) => p.role === 'window' || p.role === 'showerScreen';
+const glazed=p=>p.role==='window'||p.role==='showerScreen'||p.role==='winter-glazing';
 const cutCount = (p) => p.cutCount ?? p.cuts?.length;
 
 // Trace teeth along the bar, not just at the projection of a member's
@@ -210,7 +212,12 @@ function shadowPool(scene, count, direction = new T.Vector2(0.15, -0.11)) {
   const box = new T.Box3(),
     center = new T.Vector3(),
     size = new T.Vector3();
-  function enclosure(batch, [left, right, back]) {
+  function enclosure(batch,[left,right,back]){
+    const upstairs=batch[0].winter?.loft;
+    if(upstairs){
+      if(['wall','ceiling'].includes(batch[0].winter.mount)||batch[0].box.max.y<=2.881)return;
+      left=-2.32;right=batch[0].center.x>4.4?8.76:4.34;back=-6.20;
+    }
     box.makeEmpty();
     let solid = 0;
     for (const p of batch) {
@@ -224,7 +231,8 @@ function shadowPool(scene, count, direction = new T.Vector2(0.15, -0.11)) {
     box.getCenter(center);
     const weight = Math.sqrt(solid / batch.length);
     if (size.y > 0.1) {
-      nearPlane('y', 0.003, 1, center.x, center.z, size.x, size.z, box.min.y, 0.45 * weight);
+      const y=upstairs?2.88:0;
+      nearPlane('y',y+.003,1,center.x,center.z,size.x,size.z,box.min.y-y,.45*weight);
     }
     nearPlane('z', back + 0.003, 1, center.x, center.y, size.x, size.y, box.min.z - back, 0.54 * weight);
     nearPlane('x', left + 0.003, 1, center.z, center.y, size.z, size.y, box.min.x - left, 0.54 * weight);
@@ -278,6 +286,8 @@ function floorContacts(parts) {
 
 // Gameplay yields between batches of fixed colliders. Offline simulations
 // consume the same sequence synchronously, including Rapier handle order.
+import {loftLaunch,loftGroups} from '../christmas/loft-fracture.js';
+import {attachHolidayColliders,holidayJoints,shellProxy} from '../christmas/physics.js';
 export function createStructure(scene, room, chips, audio, camera, startup) {
   const setup = assemble(scene, room, chips, audio, camera);
   async function prepare() {
@@ -360,8 +370,11 @@ function* assemble(scene, room, chips, audio, camera) {
   for (const p of parts) {
     if (!p) continue;
     if (inserted++ % 32 === 0) yield;
+    addBody(p);
+  }
+  function addBody(p){
     p.loose = false;
-    if (p.drape) continue; // No invisible rigid slab after the sheet has slid away.
+    if (p.drape) return; // No invisible rigid slab after the sheet has slid away.
     const { center: c, size: s } = p;
     const body = chips.world.createRigidBody(R.RigidBodyDesc.fixed().setTranslation(c.x, c.y, c.z));
     const scale =
@@ -402,7 +415,8 @@ function* assemble(scene, room, chips, audio, camera) {
           Math.abs(q.center.z - c.z) < 0.06,
       );
     const bank = p.profile === 'shelf' || p.profile === 'cabinet';
-    if (p.study === 'oven' && ['ovenDoor', 'gasket', 'oven'].includes(p.role)) {
+    if(p.winter)attachHolidayColliders(p,chips.world,body);
+    else if(p.study==='oven'&&['ovenDoor','gasket','oven'].includes(p.role)){
       // The door trim surrounds two independently breakable sheets. Leave
       // both the aperture and the cavity behind it physically open.
       const shell = p.role === 'oven',
@@ -515,7 +529,7 @@ function* assemble(scene, room, chips, audio, camera) {
         collider.setDensity(material.density);
         kg += collider.mass();
       }
-      p.weight = bodyWeight(p, kg);
+      p.weight=p.winter?.mass??bodyWeight(p,kg);
       if (p.weight !== kg) weigh(body, p.weight);
     }
     p.handle = body.handle;
@@ -542,15 +556,14 @@ function* assemble(scene, room, chips, audio, camera) {
   const impacts = new Map(),
     normal = new T.Vector3(),
     contact = new T.Vector3();
-  const fragile = [],
-    fixedKinds = new Map(),
-    hulls = new WeakMap();
-  for (const batch of byId.values()) {
+  const fragile=[],fixedKinds=new Map(),hulls=new WeakMap();
+  function targets(batches){
+  for(const batch of batches){
     const p = batch[0];
     if (
       p.study === 'glasses' ||
-      (p.profile === 'prop' &&
-        (p.kind === 'glass' || p.kind === 'ceramic') &&
+      (p.profile==='prop'&&(p.winter?.type!=='panel'||p.winter.panelEnergy)&&
+        (p.kind==='glass'||p.kind==='ceramic') &&
         batch.every((q) => q.kind === p.kind))
     )
       fragile.push(batch);
@@ -558,6 +571,25 @@ function* assemble(scene, room, chips, audio, camera) {
       if (part.study === 'tv' && part.kind === 'screen' && room.devices) fragile.push([part]);
       if (!part.drape) fixedKinds.set(part.handle, part.kind);
     }
+  }
+    }
+  targets(byId.values());
+  function attach(rows,backing){
+    const first=fragile.length;
+    for(const p of rows)addBody(p);
+    targets(rows.map(p=>byId.get(p.id)));
+    const disconnect=winter.register(rows);
+    const size=new T.Vector3(),center=new T.Vector3();
+    for(const mesh of backing){
+      const box=mesh.geometry.boundingBox;
+      box.getCenter(center);box.getSize(size);
+      chips.world.createCollider(R.ColliderDesc.cuboid(size.x*.5,size.y*.5,size.z*.5)
+        .setTranslation(center.x,center.y,center.z).setCollisionGroups(0x00010006).setFriction(.78));
+    }
+    return ()=>{
+      disconnect();fragile.length=first;
+      for(const p of rows)fixedKinds.delete(p.handle);
+    };
   }
   // Cook expensive hulls under the reticle, never every dormant cell. An
   // unanticipated impact takes the identical synchronous path in shard().
@@ -583,18 +615,17 @@ function* assemble(scene, room, chips, audio, camera) {
     }
     body.linvel(v);
   }
-  const vesselBroken = (p) => p.loose && p.role !== 'mugHandle';
+  const vesselBroken=p=>p.winter?!!p.shards:p.loose && p.role !== 'mugHandle';
   function contacts(world) {
     clinks.sample(world, incoming, fixedKinds);
     for (const batch of fragile) {
       const first = batch[0];
       if (batch.some(vesselBroken)) continue;
-      const free = motion.handleOf(first.id),
-        display = first.kind === 'screen';
+      const free=first.winter?undefined:motion.handleOf(first.id),display= first.kind === 'screen';
       if ((display && free !== undefined) || (first.study === 'glasses' && free === undefined)) continue;
       for (const part of batch) {
-        if (part.loose) continue;
-        const body = world.getRigidBody(free ?? part.handle);
+        if(part.loose&&(!part.winter||!part.cuts&&!part.winter.loft))continue;
+        const body=world.getRigidBody(free??part.handle);
         const collider = body.collider(0);
         world.contactPairsWith(collider, (other) => {
           const b = other.parent();
@@ -613,7 +644,7 @@ function* assemble(scene, room, chips, audio, camera) {
             if (!flipped) normal.negate();
             const speed = (otherSpeed?.dot(normal) ?? 0) - (own?.dot(normal) ?? 0);
             if (
-              speed < (display ? 3.25 : first.kind === 'glass' ? 2.15 : 2.55) ||
+              speed < (first.winter?.panelEnergy ? 2.65 : display ? 3.25 : first.kind==='glass' ? 2.15 : 2.55) ||
               speed <= (impacts.get(first.id)?.speed ?? 0)
             )
               return;
@@ -621,7 +652,8 @@ function* assemble(scene, room, chips, audio, camera) {
             // Ignore speculative contacts, grazes and impacts with negligible energy.
             if (
               after > speed * 0.6 ||
-              speed * speed < (display ? 1.1 : 0.12) * (body.invMass() + (b?.invMass() ?? 0))
+              speed*speed < (first.winter?.panelEnergy ? 2*first.winter.panelEnergy : display ? 1.1 : .12) *
+                (body.invMass()+(b?.invMass()??0))
             )
               return;
             m.solverContactPoint(0, contact);
@@ -632,7 +664,9 @@ function* assemble(scene, room, chips, audio, camera) {
       }
     }
   }
-  function cellProxy(p, geometry, center, size) {
+  function cellProxy(p,geometry,center,size){
+    if(p.winter&&!p.winter.loft&&(p.winter.type==='bauble'||p.winter.type==='plate'))
+      return shellProxy(p,geometry,center,size);
     const { position } = geometry.attributes;
     if (geometry.userData.lever) {
       // A hull bridges the serrations and traps the strip inside the neighbouring
@@ -659,7 +693,8 @@ function* assemble(scene, room, chips, audio, camera) {
     // Convex proxies bridge the serrated seams of masonry. Give the cores
     // clearance so gravity and the strike can separate a fractured panel.
     const inset = (p.role === 'tile' && p.kind === 'ceramic') || furnitureBoard(p);
-    const skin = p.partition ? 0.89 : p.role === 'toilet' ? 0.87 : inset ? 0.94 : 1;
+    const skin=p.winter&&(p.winter.loft||p.winter.type==='prepTop'||p.winter.type==='board') ? .929 :
+      p.partition ? .89 : p.role==='toilet' ? .87 : inset ? .94 : 1;
     for (let i = 0; i < n; i++)
       point
         .fromBufferAttribute(position, indices ? indices[i] : Math.floor((i * position.count) / n))
@@ -696,7 +731,7 @@ function* assemble(scene, room, chips, audio, camera) {
     const center = geometry.boundingBox.getCenter(new T.Vector3()),
       size = geometry.boundingBox.getSize(new T.Vector3());
     const local = new T.Matrix4().makeTranslation(-center.x, -center.y, -center.z);
-    const proxy = hulls.get(geometry) ?? cellProxy(p, geometry, center, size);
+    const proxy = hulls.get(blankOf(geometry))??cellProxy(p,blankOf(geometry),center,size);
     center.applyMatrix4(source.matrix);
     q.setFromRotationMatrix(source.matrix);
     const body = chips.world.createRigidBody(
@@ -704,7 +739,7 @@ function* assemble(scene, room, chips, audio, camera) {
     );
     const glass = p.kind === 'glass',
       ceramic = p.kind === 'ceramic';
-    proxy.setCollisionGroups(0x00020003);
+    proxy.setCollisionGroups(p.winter?.loft?loftGroups(p):p.winter&&['bauble','gift','lid','roast','rug'].includes(p.winter.type)?0x00020001:0x00020003);
     if (p.apartment) {
       const material = stock(p);
       surface(proxy, material);
@@ -744,7 +779,7 @@ function* assemble(scene, room, chips, audio, camera) {
       stockKind: p.stockKind,
       study: p.study,
       motion: p.motion,
-      weight: collider.mass(),
+      winter:p.winter?.loft?p.winter:undefined,weight:collider.mass(),
     };
   }
   function retire(leaf) {
@@ -777,7 +812,7 @@ function* assemble(scene, room, chips, audio, camera) {
   // Keep the bearing, its collider and its ID. Only the core becomes debris.
   function boreBoard(p, hit, rng) {
     if (extra - glazing >= maxExtra) return false;
-    const [stock, plug] = fracturePiece(p, hit, 2);
+    const [stock,plug]=imprint(p.mesh.geometry,fracturePiece(p,hit,2));
     if (!plug?.userData.plug) {
       // An edge breakout is not a closed bore. Keep the scored edge.
       stock?.dispose();
@@ -804,10 +839,7 @@ function* assemble(scene, room, chips, audio, camera) {
     const precise = hit.tool === 'saw' || hit.tool === 'drill';
     const floor = p.role === 'tile' && p.kind === 'wood' && (hit.timber?.floor || precise) && !source.loose;
     const bowl = held && p.role === 'toilet';
-    if (
-      hit.tool === 'pry' &&
-      !floor &&
-      !bowl &&
+    if(hit.tool==='pry'&&!p.winter&&!floor&&!bowl &&
       !glazed(p) &&
       p.role !== 'tile' &&
       hit.masonryRadius === undefined &&
@@ -821,7 +853,7 @@ function* assemble(scene, room, chips, audio, camera) {
     const secondary = !precise && g.userData.children;
     let chunks =
       oak || bowl ? p.cuts : secondary || (intact ? (hit.deviceCuts?.get(p) ?? hit.masonryCuts) : null);
-    if (intact && glazed(p)) {
+    if(intact&&glazed(p)&&!hit.winterCuts&&!hit.buckle&&!hit.notch&&!p.winter?.cuts){
       chunks = paneFragments(p, p.study ? hit : (cracks.get(p)?.hit ?? hit), limit);
       if (cracks.has(p)) eraseCrack(p);
     }
@@ -831,9 +863,12 @@ function* assemble(scene, room, chips, audio, camera) {
     const masonry =
       intact &&
       (hit.masonryRadius !== undefined || (p.partition && (hit.tool === 'drill' || hit.tool === 'mallet')));
-    const count = source === p && !p.bored ? cutCount(p) : 0;
+    const count = source===p&&(!p.bored||p.winter&&!bores.get(p)?.pierced)?cutCount(p):0;
     const prepared = count >= 2 && count <= limit;
-    if (tile && !precise) chunks = paneFragments(p, hit, limit);
+    if(hit.winterCuts)chunks=hit.winterCuts;
+    else if(hit.buckle||hit.notch)chunks=fracturePiece(source,hit,limit);
+    else if(p.winter&&prepared)chunks=p.cuts;
+    else if(tile&&!precise)chunks=paneFragments(p,hit,limit);
     else if (!chunks?.length) {
       // Prepared cells are a complete alternative, never mixed with a live
       // cut. A saw must follow this stroke, not the original baked fracture.
@@ -845,8 +880,10 @@ function* assemble(scene, room, chips, audio, camera) {
         if (!chunks.length && prepared && (!floor || precise)) chunks = p.cuts;
       }
     }
-    if (!chunks?.length) return 0;
-    if (intact && glazed(p)) hit.pane = true;
+    if(!chunks?.length)return 0;
+    chunks=imprint(g,chunks,hit.notch?.free);
+    if(p.winter&&(!intact||!glazed(p)))glazing+=chunks.length-1;
+    if(intact&&glazed(p))hit.pane=true;
     if (
       secondary ||
       oak ||
@@ -887,7 +924,13 @@ function* assemble(scene, room, chips, audio, camera) {
     const appendAt = Math.max(1, leaves.length); // Slot 0 belongs to the first child of an intact part.
     for (const [i, chunk] of chunks.entries()) {
       const index = i ? leaves.length : slot;
-      const leaf = shard(p, source.mesh, chunk, index);
+      if(p.winter?.loft&&!chunk.attributes.color){
+        const color=g.attributes.color,values=new Float32Array(chunk.attributes.position.count*3);
+        const tint=[color.getX(0),color.getY(0),color.getZ(0)];
+        for(let i=0;i<values.length;i+=3)values.set(tint,i);
+        chunk.setAttribute('color',new T.BufferAttribute(values,3));
+      }
+      const leaf=shard(p,source.mesh,chunk,index);
       leaves[index] = leaf;
       total += leaf.weight;
       if (localBreach) {
@@ -973,7 +1016,16 @@ function* assemble(scene, room, chips, audio, camera) {
       radius = Math.max(0.025, p.size.length() * 0.5);
     const mass = b.mass(),
       gain = Math.sqrt(p.motion?.kick ?? 1) / (1 + 0.18 * Math.sqrt(mass));
-    if (!inherited && hit.hardwareLaunch?.(p, b)) return;
+    if(p.winter?.loft&&!plug)return loftLaunch(p,b,hit,direct,inherited,com,camera);
+    if(!inherited&&hit.hardwareLaunch?.(p,b))return;
+    if(p.winter?.type==='wax'&&!inherited){
+      const speed=direct?(hit.tool==='mallet'?1.76:.86):.16;
+      // A warm pillar shed with its bearing should not roll like steel.
+      if(!direct){b.setLinearDamping(.71);b.setAngularDamping(2.7)}
+      b.setLinvel(impulse.set(-nx*speed,.096,-nz*speed),true);
+      b.setAngvel(spin.set(-nz,.062,nx).multiplyScalar(direct?10.7:5.3),true);
+      return;
+    }
     if (p.role === 'brick' && !direct && !inherited) {
       // Free only the selected stretcher. Start its near edge clear of the
       // broken lip rather than letting penetration resolution eject the wall.
@@ -1285,7 +1337,15 @@ function* assemble(scene, room, chips, audio, camera) {
     }
     room.refresh();
   }
-  function strike(hit) {
+  const winter=parts.at(-1)?.winter?holidayJoints(room,scene,divide,kick,chips,active):null;
+  function strike(hit){
+    contactStrike(hit);
+    winter?.after(hit);
+    // A dent is audible too. Don't restart a flinch on every motor pulse.
+    if(parts[hit.piece].winter?.loft&&(hit.broken||!hit.rehit&&(!hit.scoring||hit.pressure===1)))
+      room.duel?.disturb(hit);
+  }
+  function contactStrike(hit){
     const target = parts[hit.piece],
       rng = createRng(hit.seed + 517);
     // A cut half has a thin, individually paintable pulp skin. Carry the
@@ -1316,7 +1376,15 @@ function* assemble(scene, room, chips, audio, camera) {
       hit.effect = saw ? 'Kerf deepened' : 'Bore deepened';
       return;
     }
-    if (saw && p.apartment && !p.loose && !p.free && motion.rake(p, hit)) {
+    if(p.winter){
+      winter.strike(p,hit,rng);
+      if(!hit.broken&&hit.effect==='Grain split'){
+        const dent=pressWood(p,hit);
+        if(dent)replaceStock(p,dent);
+      }
+      return;
+    }
+    if(saw&&p.apartment&&!p.loose&&!p.free&&motion.rake(p,hit)){
       room.refresh();
       if (p.study === 'glasses' && p.free) {
         hit.effect = 'Glasses flung clear';
@@ -1523,7 +1591,7 @@ function* assemble(scene, room, chips, audio, camera) {
     if (brittle && p.role === 'ovenPane' && !hit.ovenDrop) mechanisms.strike(p, hit);
     const mechanism =
       !device && !bonded && !brittle ? (landing?.strike(p, hit) ?? mechanisms.strike(p, hit)) : undefined;
-    const fibreImpact = !mechanism && furnitureBoard(p) && (heavy || tool === 'axe');
+    const fibreImpact = !mechanism && furnitureBoard(p) && (heavy || tool === 'axe' || winter&&tool==='cane');
     // The first heavy blow crushes fibres instead of dropping the entire
     // span with every item on it. A second blow can break through.
     const release =
@@ -1532,7 +1600,7 @@ function* assemble(scene, room, chips, audio, camera) {
         : (bonded ?? brittle ?? mechanism ?? joints.release(p, hit));
     let dent;
     if (fibreImpact && !release.size) {
-      dent = gouge(p, hit);
+      dent=(hit.drive&&pressWood(p,hit))||gouge(p,hit);
       if (dent) replaceStock(p, dent);
       hit.effect = heavy ? 'Wood crushed' : hit.stage === 1 ? 'Surface chipped' : 'Fibers split';
       hit.reach = (p.profile === 'chair' ? 0.113 : 0.16) + (hit.stage - 1) * 0.025;
@@ -1747,7 +1815,13 @@ function* assemble(scene, room, chips, audio, camera) {
             )
           : part;
     const length = Math.hypot(normal.x, normal.z);
-    const inverse = p.fit.clone().invert();
+    if(p.winter&&p.loose){
+      const body=chips.world.getRigidBody(p.handle);
+      matrix.makeRotationFromQuaternion(q.copy(body.rotation())).setPosition(point.copy(body.translation()));
+      p.mesh.matrix.multiplyMatrices(matrix,p.local);
+      p.mesh.matrixWorldNeedsUpdate=true;
+    }
+    const inverse=(p.winter?p.mesh.matrix:p.fit).clone().invert();
     const hit = {
       piece: p.index,
       id: p.id,
@@ -1785,7 +1859,9 @@ function* assemble(scene, room, chips, audio, camera) {
     const door = landing?.step(player),
       moving = mechanisms.step(player),
       sliding = motion.advance(player);
-    const shed = waves.step();
+    const shed=waves.step();
+    if(sliding||moving||shed)winter?.slide();
+    const shifted=winter?.step();
     if (shed) room.refresh();
     const watch = (fragile.length || clinks.listening) && (motion.free || active.length);
     if (watch) {
@@ -1801,14 +1877,14 @@ function* assemble(scene, room, chips, audio, camera) {
     const broken = impacts.size > 0;
     impacts.clear();
     liquids?.step();
-    let movingShadow = false;
+    let movingShadow=!!shifted;
     for (const p of active) {
       const body = chips.world.getRigidBody(p.handle);
       if (body.isSleeping()) continue;
       if (p.mesh.castShadow) movingShadow = true;
       // Bounds from unseen or nested solids can overlap. Limit solver ejection without
       // changing ordinary falls, even when several shelves release into the same gap.
-      point.copy(body.linvel());
+      body.linvel(point);
       if (point.lengthSq() > 100) body.setLinvel(point.setLength(10), true);
     }
     return moving || sliding || falling || broken || movingShadow || !!door || !!shed;
@@ -1835,24 +1911,22 @@ function* assemble(scene, room, chips, audio, camera) {
       if (!p.loose && !p.free) shadows.add(p.center, p.foot.rotation, p.foot.size, false, p.foot.level);
     for (const p of active) {
       const body = chips.world.getRigidBody(p.handle);
-      point.copy(body.translation());
-      q.copy(body.rotation());
+      body.translation(point);body.rotation(q);
       matrix.makeRotationFromQuaternion(q);
       matrix.setPosition(point);
       p.mesh.matrix.multiplyMatrices(matrix, p.local);
       p.mesh.matrixWorldNeedsUpdate = true;
-      shadows.add(point, q, p.size, p.kind === 'glass');
+      shadows.add(point,q,p.size,p.kind==='glass',room.loft&&point.y>2.85&&room.loft.inside(point.x,point.z)?room.loft.level:0);
     }
     shadows.end();
+    winter?.draw();
   }
   // Geometry is immutable across snapshots. Only current fragments occupy GPU memory;
   // three.js uploads the previous geometry again if a secondary cut is undone.
   function snapshot() {
     const leaves = new Map();
     for (const p of splits) leaves.set(p, p.shards);
-    return {
-      chips: chips.snapshot(),
-      motion: motion.snapshot(),
+    return {winter:winter?.snapshot(),chips:chips.snapshot(),motion: motion.snapshot(),
       liquids: liquids?.snapshot(),
       active: active.slice(),
       leaves,
@@ -1935,6 +2009,7 @@ function* assemble(scene, room, chips, audio, camera) {
     room.devices?.restore?.(state.devices);
     waves.restore(state.waves);
     liquids?.restore(state.liquids);
+    winter?.restore(state.winter);
     room.refresh();
     draw();
   }
@@ -1960,13 +2035,8 @@ function* assemble(scene, room, chips, audio, camera) {
       liquids: liquids?.metrics(),
     };
   }
-  return {
-    snapshot,
-    restore,
-    strike,
-    step,
-    draw,
-    metrics,
+  return {attach,consume:winter?.consume,weave:winter?.weave,contacts:winter?.status,
+    snapshot,restore,strike,step,draw,metrics,
     squeeze: liquids?.squeeze,
     get count() {
       return active.length;

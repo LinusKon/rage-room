@@ -13,6 +13,7 @@ function station(genre, tracks) {
 }
 
 const titles = {
+  'jingle-bells':'Jingle Bells', 'deck-the-halls':'Deck the Halls',
   'wear-and-tear': 'Wear and Tear',
   'stud-finder': 'Stud Finder',
   deadbolt: 'Deadbolt',
@@ -23,9 +24,9 @@ const titles = {
 
 // One streaming element, permanently routed through the ducking bus. The
 // inactive station retains just a position, not a decoder or a PCM buffer.
-export function createRadio(media, urls, availability) {
-  const drill = station('drill', ['wear-and-tear', 'stud-finder', 'deadbolt']);
-  const spray = station('spray', ['double-parked', 'curbside', 'drop-cloth']);
+export function createRadio(media,urls,availability,seasonal=false) {
+  const drill=seasonal?station('christmas',['jingle-bells','deck-the-halls']):station('drill', ['wear-and-tear', 'stud-finder', 'deadbolt']);
+  const spray = seasonal?drill:station('spray', ['double-parked', 'curbside', 'drop-cloth']);
   let current = drill,
     active = false,
     loaded = false,

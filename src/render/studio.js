@@ -70,10 +70,11 @@ export function studioMaterial(source, shared, helpers) {
           // Alpha is linear even on an sRGB texture. Never turn the veneer into
           // transparency, or project it through a freshly cut face.
           diffuseColor.a=opacity;
-          float grain=(sampledDiffuseColor.a-192./255.)*exterior;
+          float grain=(sampledDiffuseColor.a-192./255.)*max(0.,exterior);
           vec2 slope=vec2(dFdx(grain),dFdy(grain));
         #endif
-        if(exterior<.5){
+        if(exterior< -2.5)wear=1.;
+        else if(exterior<.5){
           #ifdef STOCK_KIND
             surface=STOCK_KIND;
           #endif
@@ -88,6 +89,21 @@ export function studioMaterial(source, shared, helpers) {
             cutHeight=.83*cell;
           #elif !defined(CITRUS)
             diffuseColor.rgb=coreFace(restPoint,surface,axis,false,cutHeight);
+            #if defined(LOFT) && defined(USE_COLOR)
+              // Opposing internal faces of a seated glass joint coincide.
+              if(surface==MAT_GLASS && exterior< -1.5)discard;
+              // White, sugary core under enamel and glaze, not generic
+              // buff clay in blocks the size of a coffee bean's crease.
+              if(surface==MAT_CERAMIC && exterior<-.5){
+                float tooth=pulp(vec2(restPoint.x+.61*restPoint.z,restPoint.y-.57*restPoint.z)*1240.)-.5;
+                cutHeight=.17*tooth;
+                diffuseColor.rgb=vColor.rgb*(.965+.11*tooth);
+              }
+              // Retain the darker bindings and the dyed threads woven into
+              // the lining. The stock still supplies the torn-edge relief.
+              if(surface==MAT_FABRIC||surface==MAT_PAPER)
+                diffuseColor.rgb*=min(1.25*vColor.rgb,vec3(1.2));
+            #endif
           #endif
           #ifdef FIRED_GLAZE
             // The dry white stoneware under the glaze is not terracotta.
@@ -304,8 +320,18 @@ export function studioMaterial(source, shared, helpers) {
               vec3 scatter=totalDiffuse;
               if(exterior<.5){
                 // Longer light paths through the thickness tint fresh bevels.
+                #ifdef LOFT
+                  float piped=grazing*sqrt(grazing);
+                  alpha=mix(mix(.27+.33*piped,.93,reflectance),1.,paintCover);
+                #else
                 alpha=mix(mix(.49,.93,reflectance),1.,paintCover);
+                #endif
+                #ifdef LOFT
+                  scatter=mix(vec3(1.31,1.46,1.42)*mix(vec3(dot(scatter,vec3(.3,.6,.1))),scatter,.3)+
+                    vec3(.036,.048,.046)+vec3(.12,.142,.138)*piped,scatter,paintCover);
+                #else
                 scatter=mix(scatter*vec3(.35,.77,.72)+vec3(.035,.14,.13),scatter,paintCover);
+                #endif
               }else{
                 // A crushed line scatters daylight even in shade. One lip
                 // catches light while the opposite slope stays in shadow.

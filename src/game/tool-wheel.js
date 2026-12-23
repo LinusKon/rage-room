@@ -3,7 +3,7 @@ import { lockPointer } from './pause.js';
 import { createSprayWheel, sectorIndex } from './spray-wheel.js';
 
 // The icon cutouts use the same glass as the dial, even over a bright window.
-const tools = [
+const standardTools=[
   {
     id: 'axe',
     name: 'Axe',
@@ -71,6 +71,7 @@ const tools = [
   },
 ];
 
+import {caneIcon} from '../christmas/cane.js';
 function sector({ id, name, effect, icon }, i) {
   const angle = i * 60;
   return `<g id="tool-${id}" data-tool="${id}" role="option" aria-label="${i + 1}. ${name}. ${effect}" aria-selected="false" transform="rotate(${angle})">
@@ -81,9 +82,9 @@ function sector({ id, name, effect, icon }, i) {
   </g>`;
 }
 
-export function createToolWheel({ stage, canvas, enabled, openChange, trackMovement, select, can, applySpray }) {
-  stage.insertAdjacentHTML(
-    'beforeend',
+export function createToolWheel({ winter,stage, canvas, enabled, openChange, trackMovement, select, can, applySpray }) {
+  const tools=winter?standardTools.with(0,{id:'cane',name:'Candy Cane',effect:'Crack and scatter',icon:caneIcon}):standardTools;
+  stage.insertAdjacentHTML('beforeend',
     `
     <div id="tool-dock"><button type="button" id="tool-toggle" class="glass" aria-haspopup="dialog" aria-expanded="false" aria-controls="tool-wheel" aria-keyshortcuts="Q" title="Hold Q or press 1–6 to switch tools">
       <kbd>Q</kbd><svg class="tool-icon" aria-hidden="true" viewBox="0 0 64 64"></svg><span></span>

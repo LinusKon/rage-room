@@ -3,7 +3,8 @@ import * as T from 'three';
 // Reconstruct view-space distances from the existing depth buffer. The hand, HUD and
 // original photo are drawn directly to the canvas and never cast screen-space shadows.
 const depth = `
-  uniform sampler2D zBuffer;
+  uniform sampler2D zBuffer,airImage;
+  uniform bool airVisible;
   uniform vec2 clipRange, resolution;
   uniform float focal;
   float distanceAt(vec2 pixel){
@@ -150,6 +151,10 @@ const highlights = `
     for(int y=0;y<4;y++)for(int x=0;x<4;x++){
       vec2 stepUV=vec2(float(x),float(y))*2.-3.;
       vec3 c=texture2D(picture,(gl_FragCoord.xy*8.+stepUV)/resolution).rgb;
+      if(airVisible){
+        vec4 gas=texture2D(airImage,(gl_FragCoord.xy*8.+stepUV)/resolution);
+        c=c*(1.-gas.a)+1.18*gas.rgb;
+      }
       flare+=c*smoothstep(.49,.88,dot(c,vec3(.2126,.7152,.0722)));
     }
     gl_FragColor=vec4(flare/16.,1.);
@@ -164,6 +169,7 @@ const composite = `
     vec2 pixel=gl_FragCoord.xy;
     float z=distanceAt(pixel);
     float sum=0.,weight=0.;
+    vec4 gas=vec4(0.);
     vec3 incoming=vec3(0.);
     float tolerance=1./(.012+.018*z);
     #ifdef APARTMENT
@@ -191,6 +197,7 @@ const composite = `
       weight+=w;
       #ifdef APARTMENT
         sum+=sampleData.a*w;
+        if(airVisible)gas+=w*texture2D(airImage,(q*2.+1.)/resolution);
         incoming+=sampleData.rgb*sampleData.rgb*w;
       #else
         sum+=sampleData.r*w;
@@ -216,6 +223,10 @@ const composite = `
         }
       }
       lit+=scale*(incoming-lit*sum*vec3(.95,.99,1.));
+      if(airVisible){
+        gas/=max(.000001,weight);
+        lit=lit*(1.-gas.a)+gas.rgb;
+      }
       vec2 radius=(uv-.5)*vec2(1.42,1.14);
       lit*=1.-.34*dot(radius,radius);
     #else
@@ -237,8 +248,7 @@ export function contactLighting(renderer, camera, width, height, apartment = fal
     minFilter: T.NearestFilter,
     magFilter: T.NearestFilter,
   });
-  const uniforms = {
-    picture: { value: frame.texture },
+  const uniforms={airImage:{value:null},airVisible:{value:false},picture: { value: frame.texture },
     contacts: { value: mask.texture },
     zBuffer: { value: zBuffer },
     resolution: { value: new T.Vector2(width, height) },
@@ -271,12 +281,17 @@ export function contactLighting(renderer, camera, width, height, apartment = fal
   triangle.frustumCulled = false;
   // Redraw the cached scene below a moving foreground without gathering
   // contacts again when neither the eye nor the room has changed.
-  function resolve() {
+  function resolve(water){
     renderer.setRenderTarget(null);
-    triangle.material = combine;
-    renderer.render(triangle, camera);
+    triangle.material=combine;
+    renderer.render(triangle,camera);
+    water?.render(renderer,camera,frame);
   }
-  function finish(travel) {
+  function finish(travel,fire,effects){
+    const smoke=fire?.render(renderer,camera,frame);
+    const air=effects?.air.render(renderer,camera,frame,smoke)??smoke;
+    uniforms.airImage.value=air?.texture??null;
+    uniforms.airVisible.value=!!air;
     if (apartment) {
       const m = camera.matrixWorld.elements;
       uniforms.travelling.value = travel.lengthSq() > 0;
@@ -295,7 +310,7 @@ export function contactLighting(renderer, camera, width, height, apartment = fal
     renderer.setRenderTarget(mask);
     triangle.material = gather;
     renderer.render(triangle, camera);
-    resolve();
+    resolve(effects?.water);
   }
   function compile() {
     // Bright and gather both write linear render targets. The final pass

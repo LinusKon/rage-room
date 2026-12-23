@@ -40,15 +40,16 @@ jobs:
             echo '::error::Publish only from main at the version tag in package.json.'
             exit 1
           fi
-      - name: Download the apartment pack
+      - name: Download the two game packs
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release download apartment-v6 --repo LinusKon/rage-room --pattern apartment-v6.zip --dir "$RUNNER_TEMP"
-      - name: Install the locked dependencies and verify the pack
+          gh release download christmas-v1 --repo LinusKon/rage-room --pattern christmas-v1.zip --dir "$RUNNER_TEMP"
+      - name: Install the locked dependencies and verify both packs
         run: |
           npm ci --ignore-scripts --no-audit --no-fund
-          npm run assets -- "$RUNNER_TEMP/apartment-v6.zip"
+          npm run assets -- "$RUNNER_TEMP/apartment-v6.zip" "$RUNNER_TEMP/christmas-v1.zip"
       - name: Run the game tests
         run: npm test
       - name: Build the static site
@@ -65,6 +66,7 @@ jobs:
           }
           rebuild 0.5.4 8c63098d48d05f28be94cb1a8394929517255ede
           rebuild 0.5.5 43f2b02ecef45c346168258864b655dcf7675c8e
+          rebuild 0.5.7 8ec0e5c93f50d0dd766f60ee0bcf88d0756bb283
           rebuild 0.5.6 af95443a1f38bc469c707ffa02235019b86767e7
       - name: Set up Chromium and Mesa
         run: |
