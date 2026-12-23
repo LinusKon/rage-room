@@ -197,9 +197,15 @@ def check_christmas(browser, url, options):
             read.add(route.request.url.rsplit('/', 1)[-1])
             route.continue_()
 
+    def on_console(message):
+        if message.type == 'error':
+            errors.append(message.text[:300])
+        elif message.type == 'warning' and message.text.startswith(('Foley:', 'AudioContext', '5B audio')):
+            print('Audio:', message.text[:300], flush=True)
+
     page.context.route('**/*', local)
     page.on('pageerror', lambda e: errors.append(str(e)))
-    page.on('console', lambda m: errors.append(m.text[:300]) if m.type == 'error' else None)
+    page.on('console', on_console)
     page.on('response', lambda r: errors.append(f'HTTP {r.status} {r.url}') if r.status >= 400 else None)
     timeout = 120000 if sys.platform == 'darwin' else 300000
     page.set_default_timeout(timeout)
@@ -249,9 +255,11 @@ def check_christmas(browser, url, options):
         page.locator('#resume').click()
         page.get_by_role('button', name='Klopfen').wait_for()
         require(page.evaluate('__rage().undo===0 && __rage().feet[0]>4.4'), 'Undo left player inside 5B')
-        require(any(p.startswith('5b-bruno-') for p in read) and
-                any(p.startswith('5b-door-') for p in read) and
-                any(p.startswith('bout-') for p in read), 'Missing character or sound')
+        for name in ('5b-bruno-', '5b-door-', '5b-entrance-', 'bout-'):
+            if not any(p.startswith(name) for p in read):
+                sound = page.locator('#sound').text_content()
+                loaded = sorted(p for p in read if p.startswith(('5b-', 'bout-')))
+                raise ValueError(f'Missing {name} ({sound}, downloaded {loaded})')
         require(page.evaluate("document.querySelector('figure canvas').getContext('webgl2').getError()") == 0,
                 'WebGL error in 5B')
         require(not errors, f'Christmas: {errors[:5]}')
@@ -715,7 +723,9 @@ def smoke(root, packed_parts, screenshot):
             # driver below so a silent SwiftShader fallback cannot pass this job.
             log = Path(diagnostics) / 'chrome.log'
             browser = pw.chromium.launch(channel='chrome', args=[
-                limit, *WARP, '--enable-logging', f'--log-file={log}',
+                # No speaker on the hosted runner. Chromium processes Web Audio
+                # on its clocked virtual output (AudioManagerBase::MakeAudioOutputStreamProxy).
+                limit, *WARP, '--disable-audio-output', '--enable-logging', f'--log-file={log}',
             ])
         elif software_gl:
             # Xvfb + Mesa uses llvmpipe rather than the headless shell's
