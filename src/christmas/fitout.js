@@ -55,15 +55,17 @@ export function furnish(level,signal){
 
 // Link the room and morph variants with the player's lights and target while
 // the door is shut. Only game ticks advance this work; Undo drops it outright.
-function reveal({renderer,target,camera,scene},root){
-  const batch=new T.Group(),seen=new Set(),meshes=[];
+function reveal({renderer,target,camera,scene,lighting},root){
+  const sample=lighting(scene),batch=new T.Group(),seen=new Set(),meshes=[];
   root.traverse(mesh=>{
     if(!mesh.material)return;
     if(!mesh.morphTargetInfluences&&!mesh.isSkinnedMesh){
       if(seen.has(mesh.material))return;
       seen.add(mesh.material);
     }
-    meshes.push(mesh);
+    // compile traverses both its arguments. Visit each attachment once,
+    // and only the apartment's lights, not thousands of downstairs props.
+    meshes.push(mesh.children.length?Object.create(mesh,{children:{value:[]}}):mesh);
   });
   function* link(programs){
     // Like the host's startup pass, don't queue every variant before the first
@@ -77,7 +79,7 @@ function reveal({renderer,target,camera,scene},root){
         do{
           batch.children.length=0;
           while(batch.children.length<size&&i<meshes.length)batch.children.push(meshes[i++]);
-          renderer.compile(batch,camera,scene);
+          renderer.compile(batch,camera,sample);
         }while(i<meshes.length&&programs.length===first&&performance.now()<until);
       }finally{renderer.setRenderTarget(previous)}
       const added=programs.slice(first);

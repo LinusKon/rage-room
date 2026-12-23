@@ -219,7 +219,7 @@ export async function play(data, { qa, audio, pause, startup }) {
   if (equipment) chips.world.step();
   await startup.checkpoint();
   const duel=room.duel=room.loft?.visit({room,scene,stage,camera,audio,reduced,remember,update,structure,chips,winter,sight,
-    renderer,target:contact.frame,
+    renderer,target:contact.frame,lighting,
     get input(){return input},busy:()=>!!(current||held||drapes?.held),
     kickProp:(contact,from)=>strike(picker.fromRay(contact,'walk'),from.clone()),
     relight(){renderer.shadowMap.needsUpdate=true;dirty=true}});
@@ -952,13 +952,15 @@ export async function play(data, { qa, audio, pause, startup }) {
         renderer.shadowMap.needsUpdate=reticlePending=true;update();
       }
       duel?.alert();
-      if(rev!==burn.revision||!reduced.matches&&at-lastWinter>=32.8){
+      // At the shut 5B door, don't queue ambient redraws between links.
+      // Input, the knocker, fire changes and actual movement still redraw.
+      if(rev!==burn.revision||!reduced.matches&&!duel?.staging&&at-lastWinter>=32.8){
         roomPending=posePending=true;lastWinter=at;
       }
     }
     // Only presentation is paced. Never skip a contact, a solver step, the
     // final settled pose, or a reticle update because the GPU is behind.
-    if (posePending || (equipment && room.shell.visible && (can.shaking || at - lastPose >= 1000 / 30 - 0.5))) {
+    if (posePending || (equipment && room.shell.visible && (can.shaking || (!duel?.staging && at - lastPose >= 1000 / 30 - 0.5)))) {
       if (frames.available()) {
         render(age, roomPending);
         frames.submitted();

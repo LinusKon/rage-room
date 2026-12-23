@@ -73,7 +73,7 @@ export function visit(game){
     if(!duel&&!pending)near=door.facing(game.camera);
     speech.step(dt,duel,game.camera);
     santa.step(dt,duel,game.camera,speech.playing);
-    const moving=duel?.step(dt);
+    const moving=!warming&&duel?.step(dt);
     if(duel)music();
     // Only the touch HUD needs a second pick for the downstairs door.
     // Its visibility can be throttled; actually opening it always re-picks.
@@ -83,7 +83,9 @@ export function visit(game){
     }
     const prompt=pending?(speech.key||opening?null:'waiting'):!duel&&near?(failed?'retry':'knock'):null;
     drawHUD(prompt);
-    return moving||!!pending;
+    // Keep ticking the warmup and speech. After the final knock the ring
+    // is still; opening the leaf invalidates the scene through relight().
+    return moving||!!pending&&before<.63;
   }
   function guide(){
     if(read>0)return notice;
@@ -146,5 +148,6 @@ export function visit(game){
     hit(event){duel.hit(event);music()},pick:(ray,distance)=>duel?.pick(ray,distance),canHit:hit=>duel?.canHit(hit),
     draw:camera=>duel?.draw(camera),disturb:hit=>duel?.disturb(hit),
     get effects(){return warming?null:duel?.effects},
+    get staging(){return !!warming&&age>=.63&&game.input.level>=level-.36},
     get lost(){return duel?.lost},get guarding(){return duel?.guarding},get waiting(){return !!pending}};
 }
