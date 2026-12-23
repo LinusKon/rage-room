@@ -210,6 +210,7 @@ def check_christmas(browser, url, options):
         credits = page.locator('#game-credits').evaluate('a=>a.href')
         require(credits.startswith(url) and 'CC BY-SA 4.0' in page.request.get(credits).text(),
                 'Missing fireplace attribution')
+        observe_startup(page)
         page.locator('#quick-play').tap()
         page.locator('#start .loading-bauble').wait_for(state='visible')
         require(page.locator('#start progress').is_visible(), 'No progress under the Christmas ornament')
@@ -217,8 +218,21 @@ def check_christmas(browser, url, options):
         page.locator('#start .loading-bauble').wait_for(state='detached')
         require(page.evaluate('!window.__christmas && __rage().tool === "cane"'), 'Wrong session')
         require(not any(p.startswith('5b-bruno-') for p in read), 'Loaded opponent before knocking')
-        page.get_by_role('button', name='Klopfen').tap()
-        page.locator('.ringside output', has_text='I said a silent night').wait_for()
+        # Subscribe before the tap. On a slow GPU the driver's first draw of
+        # 5B can outlast the spoken line between two Playwright queries.
+        page.locator('.ringside output').evaluate('''el => {
+            const changes = new MutationObserver(() => {
+                if (!el.checkVisibility({visibilityProperty: true})) return;
+                const line = el.innerText;
+                console.info('Room: 5B: ' + line);
+                if (line.includes('I said a silent night')) changes.disconnect();
+            });
+            changes.observe(el, {childList: true, subtree: true, attributes: true});
+        }''')
+        with page.expect_console_message(lambda m: m.type == 'error' or m.text.startswith('Room: webglcontextlost') or
+                                         (m.text.startswith('Room: 5B: ') and 'I said a silent night' in m.text)) as answer:
+            page.get_by_role('button', name='Klopfen').tap()
+        require(answer.value.text.startswith('Room: 5B: '), '5B entry failed: ' + answer.value.text[:300])
         page.keyboard.down('w')
         try:
             page.evaluate('''async timeout => {
@@ -243,6 +257,8 @@ def check_christmas(browser, url, options):
         require(not errors, f'Christmas: {errors[:5]}')
         print('Christmas: project path, audio, touch knock, entry and undo OK', flush=True)
     finally:
+        if errors:
+            print(f'Christmas errors: {errors[:5]}', flush=True)
         page.close()
 
 
