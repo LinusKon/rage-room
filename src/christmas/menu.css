@@ -1,0 +1,76 @@
+.lobby.apartment .title-block{gap:clamp(14px,2.8svh,32px)}
+.lobby.apartment h1{width:min(39vw,59svh,700px);margin-bottom:1svh}
+#editions{display:flex;width:max-content;max-width:100%;padding:4px;gap:2px;border-radius:40px;margin:0;border:1px solid #fff5;background:#1a100da3;backdrop-filter:blur(19px) saturate(130%);box-shadow:0 5px 20px #180e0917}
+.apartment.breaking #editions{opacity:0;transition:opacity .25s ease-in .07s}
+#editions label{position:relative;cursor:pointer}
+#editions input{position:absolute;opacity:0;inset:0;width:100%;height:100%;margin:0;cursor:pointer}
+#editions span{display:flex;align-items:center;justify-content:center;min-height:44px;padding:0 clamp(13px,1.55vw,26px);font-size:clamp(14px,1.25vw,19px);font-weight:540;letter-spacing:-.024em;line-height:1;border-radius:30px;gap:7px;color:#fff;text-shadow:0 1px 3px #10080549;transition:background-color .18s}
+#editions svg{width:1.18em;height:1.18em;stroke-width:1.55}
+#editions input:hover+span{background:#fff2}
+#editions input:checked+span{color:#251913;background:#fffaf4;text-shadow:none}
+#editions input:focus-visible+span{outline:3px solid white;outline-offset:4px}
+.lobby.apartment #quick-play{margin:0;width:100%;max-width:clamp(272px,24vw,354px)}
+.christmas .apartment #quick-play svg{color:#ffdb86}
+.christmas .apartment #stage img{object-position:70% 50%}
+.christmas .apartment .veil{background:linear-gradient(90deg,#0c110fe6 -15%,#0d0c074a 37%,transparent 74%),linear-gradient(0deg,#24150b66,transparent 74%)}
+body:not(.christmas) .winter-help,.christmas .normal-help{display:none}
+@media(max-aspect-ratio:4/5){
+  .christmas .apartment .veil{background:linear-gradient(0deg,#140f0be3,#100a0733 55%,transparent)}
+  .lobby.apartment h1{width:min(69vw,39svh)}
+}
+@media(max-height:520px){
+  .lobby.apartment .title-block{gap:3svh;padding-bottom:0}
+  .lobby.apartment h1{width:min(36vw,49svh)}
+  #editions span{min-height:34px}
+}
+@media(max-width:370px){#editions span{padding-inline:8px;font-size:13px}}
+
+#game #start:has(.room-meter){
+  padding:clamp(10px,3svh,24px) 16px;
+  overflow:auto;
+  align-content:safe center;
+}
+.room-meter{
+  width:min(76vw,340px);
+  color:#fff3d7;
+  font:600 clamp(12px,1.5vw,15px)/1.35 system-ui,sans-serif;
+  letter-spacing:0;
+}
+.room-meter-readout{
+  display:flex;
+  align-items:baseline;
+  justify-content:space-between;
+  gap:8px;
+  text-align:start;
+}
+#start .room-meter .room-step{color:inherit;font:inherit;font-variant-numeric:tabular-nums}
+.room-meter-readout span:last-child{flex:none;font-variant-numeric:tabular-nums;color:#ffe19a}
+.room-meter progress{
+  display:block;
+  appearance:none;
+  width:100%;
+  height:10px;
+  margin:7px 0 0;
+  overflow:hidden;
+  border:1px solid #ab8453;
+  border-radius:99px;
+  background:#1a1211;
+  color:#f6cf77;
+}
+.room-meter progress::-webkit-progress-bar{background:#1a1211;border-radius:99px}
+.room-meter progress::-webkit-progress-value{background:linear-gradient(90deg,#e4ab4e,#fff2c1);border-radius:99px}
+.room-meter progress::-moz-progress-bar{background:linear-gradient(90deg,#e4ab4e,#fff2c1);border-radius:99px}
+.room-meter-warning{
+  margin:9px 0 0;
+  color:#ffaf75;
+  font-size:clamp(11px,1.4vw,13px);
+  font-weight:550;
+  text-wrap:balance;
+}
+@media(max-height:450px){
+  #start:has(.room-meter) .loading-prop{width:min(70vw,40svh,230px)}
+  .room-meter-warning{margin-top:6px}
+}
+@media(forced-colors:active){
+  .room-meter progress{appearance:auto}
+}

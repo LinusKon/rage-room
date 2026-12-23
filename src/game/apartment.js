@@ -7,14 +7,17 @@ import { dressBedside } from './bedside.js';
 import { turnPorcelain, exposeCuts } from '../physics/porcelain.js';
 import { apartmentImages } from './apartment-images.js';
 import { loadingStep, roomAsset } from './apartment-load.js';
+import {readRoomPack} from '../christmas/loading.js';
 import { readPackedGeometry, cutCache } from './packed-geometry.js';
 
 // Load the mesh and texture URLs only after the player enters the apartment.
-const urls = import.meta.glob(['../../content/apartment/T*.webp', '../../packed/{flat.json,*.bin}'], {
+const urls = import.meta.glob(['../../content/apartment/T*.webp', '../../packed/flat.json'], {
   eager: true,
   query: '?url',
   import: 'default',
 });
+const packs=import.meta.glob('../../packed/*.bin',{eager:true,query:'?room-pack',import:'default'});
+const pack=(name)=>packs['../../packed/'+name];
 const url = (name) => urls['../../packed/' + name] ?? urls['../../content/apartment/' + name];
 // Five curled sepals grow out of the same little socket as the stalk.
 // Fold the skirt of a closed profile, leaving the two stem rings round.
@@ -259,7 +262,10 @@ function shapeBlade(g, part) {
 
 export async function loadApartment(colors, startup) {
   startup.stage = 'assets';
+  const meter=startup.loadMeter;
+  meter.manifest(false);
   const manifest = await roomAsset(url('flat.json'), (response) => response.text(), null, startup);
+  meter.manifest(true);
   // A transfer can finish while suspended. Don't parse the manifest or start
   // preparing pieces until we have the foreground again.
   await startup.checkpoint();
@@ -302,18 +308,17 @@ export async function loadApartment(colors, startup) {
     normals,
   );
   const batch = new AbortController();
-  const total = textures.size + files.size;
+  let total=textures.size;
+  for(const file of files)total+=pack(file).length;
   let received = 0;
   async function download(href, consume) {
     const result = await roomAsset(href, consume, batch.signal, startup);
     loadingStep(`Loading room · ${++received} / ${total}`);
+    meter.download(received,total);
     return result;
   }
   function readMesh(file, sealed) {
-    return download(url(file), (response) => {
-      if (sealed || !compression) return response.arrayBuffer();
-      return new Response(response.body.pipeThrough(new DecompressionStream(compression))).arrayBuffer();
-    });
+    return readRoomPack(pack(file),download,sealed?null:compression);
   }
   let groups;
   try {
@@ -330,6 +335,7 @@ export async function loadApartment(colors, startup) {
   await startup.checkpoint();
   startup.stage = 'room';
   loadingStep('Setting up furniture…');
+  meter.room(0);
   const model = new T.Group(),
     pieces = new Map(),
     fragments = cutCache(),
@@ -620,7 +626,10 @@ export async function loadApartment(colors, startup) {
   await startup.checkpoint();
   const light = apartmentLight(model, layout.box);
   for (const { material } of scenery) {
-    material.onBeforeCompile = light.shade;
+    material.onBeforeCompile=shader=>{
+      light.shade(shader);
+      if(material.isMeshStandardMaterial)studio.christmas?.lights.glint.bind(shader);
+    };
     images.bindNormal(material);
   }
   function material(source, shared, helpers) {
@@ -651,7 +660,12 @@ export async function loadApartment(colors, startup) {
     view,
     scenery,
     continuous: true,
-    prepare: light.prepare,
+    prepare:(renderer,scene)=>{
+      // The winter probe is baked. A hidden wall print would otherwise
+      // first decode and upload in the mirror during a kitchen strike.
+      if(studio.christmas)for(const map of studio.christmas.dyes)renderer.initTexture(map);
+      return light.prepare(renderer,scene,studio.christmas?.lights.glint.filtered);
+    },
     updateLight: light.update,
     reflect: light.reflect(mirror),
   };

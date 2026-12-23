@@ -480,15 +480,19 @@ function createBat() {
 // The two view models share the gameplay clock, sound variants and depth pass.
 export function createSwing(view, stage) {
   const rig = view?.length ? createViewArm(view, W / H, HIT, END) : createBat();
-  let index = -1,
-    resistance = 0;
+  let index=-1,resistance=0,edge=0;
   function start(u, v) {
     index = (index + 1) % 4;
-    resistance = 0;
+    edge=resistance=0;
     rig.start(u, v, index);
     return index;
   }
-  function impact(hit) {
+  function impact(hit){
+    edge=hit.rival?hit.side:0;
+    if(edge){
+      resistance=hit.steel?1:hit.zone==='belly'?.42:hit.zone==='arm'?.61:hit.zone==='head'?.92:.79;
+      return;
+    }
     resistance =
       hit.kind === 'fabric' || hit.kind === 'paper'
         ? 0.15
@@ -511,7 +515,7 @@ export function createSwing(view, stage) {
       const rotation = rig.scene.environmentRotation;
       rotation.set(-rotation.x, -rotation.y, -rotation.z, rotation.order);
     }
-    return rig.update(age, brightness, gait, resistance, camera, clock, reduced);
+    return rig.update(age,brightness,gait,resistance,camera,clock,reduced,edge);
   }
   // Roll around the centre ray only. Culling, reflections and contact lighting
   // see the same eye, but never feed a rotated pose back to controls or picks.
@@ -569,7 +573,7 @@ export function createSwing(view, stage) {
     },
     reset() {
       index = -1;
-      resistance = 0;
+      edge=resistance=0;
       rig.reset?.();
     },
   };

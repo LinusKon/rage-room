@@ -770,12 +770,14 @@ export function apartmentLight(model, box) {
         .replace('#include <opaque_fragment>', finish)}`;
   }
   let invalidateSun;
-  function prepare(renderer, scene) {
+  function prepare(renderer,scene,filtered){
     dayExposure.value = 0;
     invalidateSun?.();
-    prepareProbe(renderer, scene);
+    if(filtered){scene.environment=filtered;scene.environmentIntensity=0}
+    else prepareProbe(renderer,scene);
     return async (sight, finish) => {
-      await captureApartment(renderer, scene, finish);
+      if(filtered)scene.environmentIntensity=.17;
+      else await captureApartment(renderer,scene,finish);
       invalidateSun ??= cacheSun(scene, sun, sight);
     };
   }

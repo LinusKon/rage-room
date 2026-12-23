@@ -50,7 +50,7 @@ function stairwell(room, world, pin) {
       continue;
     }
     if (role === 'masonryCore') {
-      barriers.push({ box });
+      barriers.push({box,mesh});
       // The raised wood casing, not the pin itself, carries the torn screw.
       const gap = Math.hypot(center.x - pin.x, center.z - pin.z);
       if (gap < nearest && max.x < pin.x && size.y > 1.5 && size.z > 0.04 && size.z < 0.12) {
@@ -70,9 +70,14 @@ function stairwell(room, world, pin) {
   // handrail and its curved end project beyond this divider at the turn.
   const edge = (x, z, right, near) =>
     barriers.push({ box: new T.Box3(new T.Vector3(x, 0, z), new T.Vector3(right, room.box[4], near)) });
-  edge(wall, split, wall, high.last.max.z);
+  edge(wall,split,wall,high.last.max.z);
+  if(room.loft){
+    barriers.at(-1).box.max.y=room.loft.level-.02;
+    barriers.push(...room.loft.barriers);
+  }
   edge(wall, split, turn, split);
-  function floor(x, z) {
+  function floor(x,z,level){
+    if(room.loft&&level>room.loft.level-.36&&(x<=wall||z<=room.loft.wingEnd))return room.loft.level;
     if (x <= pin.x) return 0;
     if (z < low.first.min.z || z > high.first.max.z) return NaN;
     if (z < split) return low.at(x);
@@ -149,7 +154,7 @@ export function createLanding(room, chips) {
   const members = new Map(),
     contacts = [];
   for (const p of room.parts)
-    if (p === door || p?.role === 'entryTrim') {
+    if (p===door||p?.role==='entryTrim'||p?.winter?.entry) {
       const box = p.box.clone();
       members.set(p, { box, center: p.center.clone(), fit: p.fit.clone(), toRoom: p.toRoom?.clone() });
       if (box.max.y >= 0.14 && box.min.y <= room.bindPose.elements[13] + 0.095) contacts.push({ p, box });
@@ -207,7 +212,7 @@ export function createLanding(room, chips) {
     for (const { p, box } of contacts) if (!p.loose) t = clipBox(u, v, du, dv, box, t);
     return t;
   }
-  function use(camera, player) {
+  function facing(camera){
     if (door.loose || pin.loose) return false;
     ray.setFromCamera(aim, camera);
     // E also grabs cloth. Away from the door, leave the only raycast to
@@ -217,7 +222,11 @@ export function createLanding(room, chips) {
       p = first?.object.userData.part;
     if (!p || p.loose || (p !== pin && !members.has(p))) return false;
     if (nearest(solids)?.distance < first.distance) return false;
-    if (api.beforeUse?.(player) === false) return true;
+    return true;
+  }
+  function use(camera,player){
+    if(!facing(camera))return false;
+    if(api.beforeUse?.(player)===false) return true;
     // E reverses a travelling leaf, but retries a blocked target unchanged.
     if (!blocked || angle === rest) rest = rest ? 0 : open;
     speed = 0;
@@ -327,7 +336,7 @@ export function createLanding(room, chips) {
       speed += (rate * rate * (rest - angle) - 1.46 * rate * speed) / 180;
       let next = clamp(angle + speed / 180, 0, open);
       if (Math.abs(next - rest) < 0.001 && Math.abs(speed) < 0.012) next = rest;
-      if (player && overlap(player.feet.x, player.feet.z, player.radius, next)) {
+      if(player&&(!room.loft||player.level<2.1)&&overlap(player.feet.x,player.feet.z,player.radius,next)){
         blocked = true;
         driving = false;
         speed = 0;
@@ -383,8 +392,7 @@ export function createLanding(room, chips) {
     clip,
     overlap,
     carries: (p) => members.has(p),
-    use,
-    strike,
+    facing,use,strike,
     detach,
     step,
     snapshot,

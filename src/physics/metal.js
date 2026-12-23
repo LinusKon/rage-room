@@ -1,6 +1,9 @@
 import * as T from 'three';
 import { expand, refine, refinedGeometry } from '../render/refine.js';
 
+import {dish} from './contact-door-dent.js';
+import {strikeProfile} from './contact-strike-profile.js';
+import {sheetContact,pressSheet} from '../christmas/metal-set.js';
 function press(geometry, wear, { origin, dir }, radius, stage) {
   const { position, normal } = geometry.attributes;
   const depth = radius * (0.18 + 0.035 * Math.min(4, stage)),
@@ -45,6 +48,9 @@ export function createDents() {
         dir: strike.inward.clone().transformDirection(inverse),
       };
     }
+    if(strike.drive&&strike.dent.sheet===undefined)
+      strike.dent.sheet=sheetContact(mesh,strike,strikeProfile(strike.tool==='mallet'?'hammer':'bat','metal'));
+    const sheet=strike.dent.sheet;
     const previous = mesh.geometry,
       { position } = previous.attributes;
     let state = changed.get(mesh);
@@ -63,11 +69,11 @@ export function createDents() {
       budget > 0 &&
       refine(
         previous,
-        state.radius / 6,
+        sheet?.pitch??state.radius/6,
         budget,
         (v, w, squared) =>
           mid.lerpVectors(v, w, 0.5).distanceToSquared(strike.dent.origin) <
-          (state.radius + Math.sqrt(squared) * 0.5) ** 2,
+          ((sheet?.reach??state.radius)+Math.sqrt(squared)*.5)**2,
       );
     if (!state.wear || (patch && patch.parents.length)) {
       const geometry = refinedGeometry(previous, patch);
@@ -77,7 +83,8 @@ export function createDents() {
       mesh.geometry = geometry;
       if (previous !== state.original) previous.dispose();
     }
-    press(mesh.geometry, state.wear.array, strike.dent, state.radius, strike.stage ?? 1);
+    if(sheet)pressSheet(mesh.geometry,state.wear.array,sheet,dish);
+    else press(mesh.geometry,state.wear.array,strike.dent,state.radius,strike.stage??1);
   }
   function clear() {
     for (const [mesh, { original }] of changed) {

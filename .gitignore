@@ -22,6 +22,9 @@
 !/public/assets/licenses.txt
 /src/**
 !/src/game/
+!/src/christmas/
+!/src/christmas/menu.css
+!/src/christmas/ringside.css
 !/src/physics/
 !/src/materials/
 !/src/render/
@@ -41,6 +44,7 @@
 !/scripts/assets.py
 !/scripts/check.py
 !/scripts/prepare.mjs
+!/scripts/room-packs.mjs
 
 .env*
 *.key

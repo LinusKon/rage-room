@@ -1,4 +1,6 @@
 import * as T from 'three';
+import {blankOf} from '../christmas/blank.js';
+import {loftSections} from '../christmas/loft-fracture.js';
 import { createRng } from '../util/rng.js';
 import { bands, refinedGeometry } from '../render/refine.js';
 import { timber, timberPanels, boardCuts, furnitureBoard } from './timber.js';
@@ -224,9 +226,13 @@ function half(source, ids, edges, faces, reverse, owner, cuts) {
   const pos = attribute('position', 3),
     norm = attribute('normal', 3),
     tex = uv && attribute('uv', 2);
-  const skin = attribute('outside', 1, Uint8Array),
+  // Surface flags run from -2 to 1 regardless of the interleaved vertex format.
+  const skin=attribute('outside',1,Int8Array),
     shift = compression && attribute('compression', 3);
-  const board = boardUV && attribute('boardUV', 2);
+  const board=boardUV&&attribute('boardUV',2);
+  // A new cut exposes an old butt joint; the white bisque still stays white.
+  const exposed=i=>{const side=outside?outside.getX(i):1;return side===-2?0:side};
+  const tint=source.attributes.color,color=tint&&attribute('color',3);
   attribute('partId', 1, owner > 255 ? Uint16Array : Uint8Array).array.fill(owner);
   const index =
     count > 65535 ? new Uint32Array(ids.length + faces.length) : new Uint16Array(ids.length + faces.length);
@@ -243,7 +249,8 @@ function half(source, ids, edges, faces, reverse, owner, cuts) {
       norm.setXYZ(j, normal.getX(i), normal.getY(i), normal.getZ(i));
       tex?.setXY(j, uv.getX(i), uv.getY(i));
       board?.setXY(j, boardUV.getX(i), boardUV.getY(i));
-      skin.setX(j, outside ? outside.getX(i) : 1);
+      skin.setX(j,exposed(i));
+      if(color)color.copyAt(j,tint,i);
       if (shift) shift.setXYZ(j, compression.getX(i), compression.getY(i), compression.getZ(i));
     } else {
       const { from, to, t, xyz } = edges[i - n];
@@ -260,7 +267,11 @@ function half(source, ids, edges, faces, reverse, owner, cuts) {
         T.MathUtils.lerp(boardUV.getX(from), boardUV.getX(to), t),
         T.MathUtils.lerp(boardUV.getY(from), boardUV.getY(to), t),
       );
-      skin.setX(j, outside ? outside.getX(from) : 1);
+      skin.setX(j,exposed(from));
+      if(color){
+        a.fromBufferAttribute(tint,from).lerp(b.fromBufferAttribute(tint,to),t);
+        color.setXYZ(j,a.x,a.y,a.z);
+      }
       if (shift) {
         a.fromBufferAttribute(compression, from).lerp(b.fromBufferAttribute(compression, to), t);
         shift.setXYZ(j, a.x, a.y, a.z);
@@ -286,7 +297,8 @@ function half(source, ids, edges, faces, reverse, owner, cuts) {
       pos.copyAt(j + k, pos, src);
       tex?.setXY(j + k, xy.x, xy.y);
       if (shift) shift.copyAt(j + k, shift, src);
-      if (board) board.copyAt(j + k, board, src);
+      if(board)board.copyAt(j+k,board,src);
+      if(color)color.setXYZ(j+k,1,1,1);
       index[ids.length + i + k] = j + k;
     }
     a.fromBufferAttribute(pos, j);
@@ -380,7 +392,7 @@ function split(g, plane, owner, scale) {
 }
 
 export function fracturePiece(p, hit, limit) {
-  const { geometry, matrix } = p.mesh,
+  const {matrix}=p.mesh,geometry=blankOf(p.mesh.geometry),
     position = geometry.attributes.position;
   const count = geometry.index?.count ?? position?.count;
   if (
@@ -392,7 +404,8 @@ export function fracturePiece(p, hit, limit) {
     position.count > 3 * maxFaces
   )
     return [];
-  const kind = p.kind === 'unknown' ? hit.kind : p.kind;
+  if(hit.buckle||hit.notch)return loftSections(p,hit,split);
+    const kind=p.kind==='unknown'?hit.kind:p.kind;
   const precise = hit.tool === 'saw' || hit.tool === 'drill';
   if (
     ((kind === 'metal' || kind === 'paper') && !precise) ||

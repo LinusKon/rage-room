@@ -1,10 +1,11 @@
 import * as T from 'three';
+import {catchLamps} from '../christmas/loose-light.js';
 import { createRng } from '../util/rng.js';
 import { boardCuts } from './timber.js';
 
 // Show the ragged top edges of the upcoming transverse break. Grow the
 // opening from the damaged fibres rather than drawing a straight saw line.
-function score(part, hit, positions, colors, indices) {
+function score(season,part, hit, positions, colors, indices) {
   const box = part.mesh.geometry.boundingBox,
     along = part.axis;
   const scale = new T.Vector3().setFromMatrixScale(part.mesh.matrix);
@@ -36,7 +37,7 @@ function score(part, hit, positions, colors, indices) {
           .setComponent(along, origin.getComponent(along) + h + w * edge);
         point.y = top + (edge === 1 ? 0.0017 : edge === -1 ? 0.0006 : 0);
         positions.push(point.x, point.y, point.z);
-        if (edge === 1) colors.push(0.91, 0.55, 0.22);
+        if(edge===1)season?colors.push(.31,.185,.082):colors.push(.91,.55,.22);
         else if (edge === -1) colors.push(0.28, 0.105, 0.027);
         else colors.push(0.026, 0.009, 0.004);
       }
@@ -50,14 +51,11 @@ function score(part, hit, positions, colors, indices) {
 
 // Leave the roots of torn strips in the wood. They move with the member until
 // it splits; the loose chips are separate Rapier bodies in the debris pool.
-export function createSplinters() {
+export function createSplinters(season=false) {
   const pieces = [],
-    material = new T.MeshStandardMaterial({
-      vertexColors: true,
-      side: T.DoubleSide,
-      flatShading: true,
-      roughness: 0.87,
-    });
+    material=catchLamps(new T.MeshStandardMaterial({
+      vertexColors:true,side:T.DoubleSide,flatShading:true,roughness:.87,
+    }),season);
   const along = new T.Vector3(),
     across = new T.Vector3(),
     base = new T.Vector3(),
@@ -114,7 +112,7 @@ export function createSplinters() {
     }
     attach(mesh, positions, colors, indices);
   }
-  function mark(part, hit) {
+  function mark(part,hit,bed){
     const { localPoint: point, localNormal: n, stage } = hit;
     if (hit.timber?.floor && part.shards) {
       if (stage === 2) for (const leaf of part.shards) strands(leaf, hit);
@@ -132,15 +130,15 @@ export function createSplinters() {
       colors = [],
       indices = [],
       box = part.mesh.geometry.boundingBox;
-    if (hit.timber && n.y > 0.8 && stage > 1) score(part, hit, positions, colors, indices);
-    const probe = part.bored && new T.Mesh(part.mesh.geometry, material);
+    if (hit.timber && n.y > 0.8 && stage > 1) score(season,part, hit, positions, colors, indices);
+    const probe=!bed&&part.bored&&new T.Mesh(part.mesh.geometry,material);
     const cast = probe && new T.Raycaster(new T.Vector3(), n.clone().negate(), 0, 0.073),
       faces = [];
     for (let i = 0; i < count; i++) {
       const side = i % 2 ? 1 : -1,
         sign = rng() < 0.5 ? -1 : 1;
-      const length = (0.024 + 0.048 * rng()) * (0.68 + 0.24 * level),
-        width = 0.0014 + rng() * 0.0036;
+      const length=(season?.015+.031*rng():.024+.048*rng())*(.68+.24*level),
+        width=season?.0006+rng()*.0017:.0014+rng()*.0036;
       const lift = (0.002 + 0.006 * rng()) * level;
       base
         .copy(point)
@@ -154,9 +152,9 @@ export function createSplinters() {
         const face = cast.intersectObject(probe, false, faces)[0];
         if (!face) continue;
         base.copy(face.point);
-      }
+      }else if(bed)base.copy(bed(base).bed);
       const start = positions.length / 3;
-      color.set(i % 3 ? 0xd29961 : 0xf0c28b).multiplyScalar(0.65 + rng() * 0.45);
+      color.set(season?(i%3?0xb8955a:0xdcc08a):i%3?0xd29961:0xf0c28b).multiplyScalar(season?.63+rng()*.37:.65+rng()*.45);
       for (const t of [0, 0.62, 1]) {
         for (const edge of [-1, 1]) {
           p.copy(base)

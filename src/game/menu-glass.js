@@ -401,7 +401,8 @@ export function createMenuGlass(button, video, poster) {
       const scale = (Math.max(innerWidth / sw, innerHeight / sh) * crop.width) / field;
       ctx.drawImage(
         live ? video : poster,
-        (crop.width - sw * scale) / 2,
+        (crop.width-sw*scale)/2+
+        (document.body.classList.contains('christmas')?.2*(innerWidth*crop.width/field-sw*scale):0),
         (crop.height - sh * scale) / 2,
         sw * scale,
         sh * scale,
@@ -499,7 +500,7 @@ export function createMenuGlass(button, video, poster) {
   }
   const options = { signal: events.signal };
   window.addEventListener('resize', resize, options);
-  poster.addEventListener('load', update, options);
+  poster.addEventListener('load',resize,options);
   letters.addEventListener('load', update, options);
   video.addEventListener('playing', update, options);
   video.addEventListener('pause', resize, options);

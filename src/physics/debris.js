@@ -1,6 +1,7 @@
 import * as T from 'three';
 import R from '@dimforge/rapier3d-compat';
 import { createRng } from '../util/rng.js';
+import {catchLamps} from '../christmas/loose-light.js';
 import { chipMaterial, particleVertex, particleFragment } from './fragments.js';
 import { isAcrylic, isCloth, isDown } from './joints.js';
 import { createSpill } from './contents.js';
@@ -277,12 +278,12 @@ function keyShape() {
   }
   return g;
 }
-export async function debris(scene, box, returnWall, optics, windows = []) {
+export async function debris(scene,box,returnWall,optics,windows=[],loft) {
   await R.init();
   let world = new R.World({ x: 0, y: -9.81, z: 0 });
   world.timestep = 1 / 120;
   world.maxCcdSubsteps = 3;
-  const [left, right, back, near, top] = box;
+  const [left,right,back,near,ceiling]=box,top=loft?2.74:ceiling;
   function slab(x, y, z, w, h, d, yaw = 0) {
     const desc = R.ColliderDesc.cuboid(w, h, d)
       .setTranslation(x, y, z)
@@ -299,7 +300,8 @@ export async function debris(scene, box, returnWall, optics, windows = []) {
     halfWidth = (right - edge) / 2,
     halfDepth = (near - back) / 2;
   slab(cx, -0.08, cz, halfWidth, 0.08, halfDepth);
-  slab(cx, top + 0.08, cz, halfWidth, 0.08, halfDepth);
+  if(loft)slab(cx,top+.013,cz,halfWidth,.013,halfDepth);
+    else slab(cx,top+.08,cz,halfWidth,.08,halfDepth);
   for (const x of [edge - 0.08, right + 0.08]) slab(x, top / 2, cz, 0.08, top / 2, halfDepth);
   if (edge < left) {
     const mid = (edge + left) / 2,
@@ -383,7 +385,7 @@ export async function debris(scene, box, returnWall, optics, windows = []) {
       if (key === 'keycap') tile.fill(1);
       shape.setAttribute('tile', new T.BufferAttribute(tile, 1));
     }
-    const material = key === 'keycap' ? groups.plastic.material : chipMaterial(key, optics);
+    const material = key === 'keycap' ? groups.plastic.material : catchLamps(chipMaterial(key,optics),scene.userData.christmas);
     const mesh = new T.InstancedMesh(shape, material, maxBodies);
     mesh.count = 0;
     mesh.frustumCulled = false;
@@ -403,7 +405,8 @@ export async function debris(scene, box, returnWall, optics, windows = []) {
     bodies.push(chip);
   }
   const spill = createSpill(scene, groups, maxBodies, add);
-  function emit(hit, now) {
+  function emit(hit,now){
+    if(hit.icing)return;
     if (
       hit.role === 'ball' ||
       hit.role === 'crisp' ||
@@ -424,7 +427,12 @@ export async function debris(scene, box, returnWall, optics, windows = []) {
       { point: p, plaster, filling } = hit;
     const keys = hit.keycaps === true,
       kind = keys ? 'plastic' : filling ? 'fabric' : plaster ? 'plaster' : hit.kind;
-    const origin = plaster?.point ?? p;
+    const origin=plaster?.point??p;
+    const upper=loft&&origin.y>=loft.level-.04;
+    const minX=upper?loft.west+.045:hit.role==='window'?edge+.01:left+.045;
+    const maxX=(upper?loft.wing:right)-.045;
+    const floor=upper?loft.level:0,roof=upper?loft.level+3.68:top;
+    const minZ=(upper?loft.north:back)+.035,maxZ=(upper?loft.south:near)-.035;
     const nx = plaster?.normal.x ?? hit.nx,
       nz = plaster?.normal.z ?? hit.nz;
     const topChip = kind === 'wood' && !hit.rehit && hit.localNormal?.y > 0.85;
@@ -486,6 +494,7 @@ export async function debris(scene, box, returnWall, optics, windows = []) {
         size.x = Math.max(0.0014, size.x * (0.62 + 0.59 * r));
         size.z *= 1.17 - 0.5 * r;
       }
+      if(hit.chipSize)size.multiplyScalar(hit.chipSize);
       if (hit.cut && !hit.broken) size.multiplyScalar(saw ? 0.32 : 0.19);
       else if (saw && kind === 'wood') size.multiplyScalar(0.62);
       const a = 2 * Math.PI * (j / n + rng() * 0.036);
@@ -518,8 +527,7 @@ export async function debris(scene, box, returnWall, optics, windows = []) {
           : 0.025 + (kind === 'fabric' ? 0 : row * Math.max(0.008, dims[2] * 1.55));
       const x = T.MathUtils.clamp(
         origin.x + (ny ? across : across * nz + front * nx),
-        hit.role === 'window' ? edge + 0.01 : left + 0.045,
-        right - 0.045,
+        minX, maxX,
       );
       const rise = topChip
         ? 0.008 + row * 0.003
@@ -530,11 +538,10 @@ export async function debris(scene, box, returnWall, optics, windows = []) {
           : kind === 'fabric'
             ? (row - (cols - 1) / 2) * dims[1] * 1.55
             : (keys ? 0.014 : 0) + 0.007 * dy;
-      const y = T.MathUtils.clamp(origin.y + rise, 0.047, top - 0.045);
+      const y = T.MathUtils.clamp(origin.y+rise,floor+.047,roof-.045);
       const z = T.MathUtils.clamp(
         origin.z + (ny ? ring * dy : front * nz - across * nx),
-        back + 0.035,
-        near - 0.035,
+        minZ, maxZ,
       );
       const vx = dx * (0.23 + 0.72 * rng()),
         vy = (keycap ? 1.23 : plaster && !fine ? -0.28 : 0.55) + dy * rng();
@@ -554,7 +561,7 @@ export async function debris(scene, box, returnWall, optics, windows = []) {
             : 0.18 + 0.13 * phase
           : 0;
       const born = frame + Math.round(60 * Math.max(stuffing, phase * phase * duration, echo));
-      const speed = t * (motion?.kick ?? 1) * (echo ? 0.62 : 1),
+      const speed=t*(hit.chipSize?.48+.52*hit.chipSize:1)*(motion?.kick??1) * (echo ? 0.62 : 1),
         side = vx * (motion?.spread ?? 1);
       const pull = saw && !plaster && !keys ? (fine ? 2.75 : 1.54) * (0.61 + 0.75 * r) : 0;
       const desc = R.RigidBodyDesc.dynamic()
@@ -642,7 +649,8 @@ export async function debris(scene, box, returnWall, optics, windows = []) {
       if (o.local) dummy.matrix.multiply(o.local);
       mesh.setColorAt(mesh.count, o.color);
       mesh.setMatrixAt(mesh.count++, dummy.matrix);
-      if (dummy.position.y < 0.34) shadows.add(dummy.position, dummy.quaternion, o.size, o.kind === 'glass');
+      const floor=loft&&dummy.position.y>loft.level-.04&&loft.inside(dummy.position.x,dummy.position.z)?loft.level:0;
+      if(dummy.position.y<floor+.34)shadows.add(dummy.position,dummy.quaternion,o.size,o.kind==='glass',floor);
     }
     groups.keycap.visible = groups.keycap.count > 0;
     for (const k in groups) {
@@ -665,10 +673,8 @@ export async function debris(scene, box, returnWall, optics, windows = []) {
     nextBirth = saved.nextBirth;
     fx.clear();
   }
-  return {
-    emit,
-    maxBodies,
-    sweep,
+  return {positions:()=>bodies.map(o=>{const p=world.getRigidBody(o.handle).translation();return [p.x,p.y,p.z]}),
+    emit,maxBodies,sweep,
     kindOf: (handle) => bodies.find((o) => o.handle === handle)?.kind,
     get world() {
       return world;

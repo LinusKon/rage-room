@@ -1,4 +1,4 @@
-"""Install the versioned apartment locally. No game requests go to GitHub Releases."""
+"""Install both versioned editions locally. No game requests go to GitHub Releases."""
 import argparse
 import hashlib
 import re
@@ -17,45 +17,57 @@ ENTRY = re.compile(r'(?:apartment/[A-Za-z0-9_-]+\.(?:bin|webp|json)|audio/[A-Za-
                    r'(?:wear-and-tear|stud-finder|deadbolt|double-parked|curbside|drop-cloth|glass-tax)\.mp3)|CREDITS\.txt)')
 
 
-def install(archive_path):
+CHRISTMAS_URL = 'https://github.com/LinusKon/rage-room/releases/download/christmas-v1/christmas-v1.zip'
+CHRISTMAS_SHA256 = 'f030588288def5f759d28d7b88e3a7c1e16fb020e08139341482652538619d7a'
+CHRISTMAS_SIZE = 27911093
+CHRISTMAS_ENTRY = re.compile(r'christmas/(?:CREDITS\.txt|voice/[a-zA-Z0-9_-]+\.mp3|'
+                             r'[a-zA-Z0-9_-]+\.(?:bin|json|webp|webm|wav|mp3))')
+
+
+def unpack(ready, path, url, expected, size, entry):
+    name = url.rsplit('/', 1)[1]
+    packed = ready.parent / name
+    digest = hashlib.sha256()
+    total = 0
+    with (path.open('rb') if path else urlopen(url, timeout=90)) as source, packed.open('xb') as out:
+        while block := source.read(1024 * 1024):
+            total += len(block)
+            if total > size:
+                raise SystemExit(f'{name} exceeds the expected size.')
+            digest.update(block)
+            out.write(block)
+    if total != size or digest.hexdigest() != expected:
+        raise SystemExit(f'{name}: checksum mismatch. Nothing installed.')
+    with zipfile.ZipFile(packed) as archive:
+        for item in archive.infolist():
+            if not entry.fullmatch(item.filename):
+                raise SystemExit(f'Unexpected file in {name}.')
+            dest = ready / item.filename
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            with archive.open(item) as src, dest.open('xb') as out:
+                shutil.copyfileobj(src, out)
+    print(f'Verified {name}: {expected}')
+
+
+def install(apartment, christmas):
     target = ROOT / 'content'
     if target.exists() or target.is_symlink():
-        raise SystemExit('content/ already exists. Move it aside before installing a new pack.')
+        raise SystemExit('content/ already exists. Move it aside before installing new packs.')
+    # Never leave an apparently usable apartment after an interrupted or
+    # invalid second download. Only regular files in a fresh directory.
     with tempfile.TemporaryDirectory(dir=ROOT) as directory:
-        work = Path(directory)
-        packed = work / 'pack.zip'
-        digest = hashlib.sha256()
-        total = 0
-        with (archive_path.open('rb') if archive_path else urlopen(URL, timeout=90)) as source, packed.open('xb') as output:
-            while block := source.read(1024 * 1024):
-                total += len(block)
-                if total > SIZE:
-                    raise SystemExit('The apartment download is larger than expected.')
-                digest.update(block)
-                output.write(block)
-        if total != SIZE or digest.hexdigest() != SHA256:
-            raise SystemExit('Apartment checksum mismatch. Nothing installed.')
-
-        # The exact archive is pinned above. Write regular files in a new directory,
-        # never follow links or unpack project files into the working tree.
-        ready = work / 'content'
-        with zipfile.ZipFile(packed) as archive:
-            for item in archive.infolist():
-                if not ENTRY.fullmatch(item.filename):
-                    raise SystemExit('Unexpected file in the apartment pack.')
-                path = ready / item.filename
-                path.parent.mkdir(parents=True, exist_ok=True)
-                with archive.open(item) as src, path.open('xb') as out:
-                    shutil.copyfileobj(src, out)
+        ready = Path(directory) / 'content'
+        unpack(ready, apartment, URL, SHA256, SIZE, ENTRY)
+        unpack(ready, christmas, CHRISTMAS_URL, CHRISTMAS_SHA256, CHRISTMAS_SIZE, CHRISTMAS_ENTRY)
         ready.rename(target)
-    print('Apartment installed. SHA-256:', SHA256)
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('archive', nargs='?', type=Path, help='Use a downloaded apartment-v6.zip')
+    parser.add_argument('apartment', nargs='?', type=Path, help='Use a downloaded apartment-v6.zip')
+    parser.add_argument('christmas', nargs='?', type=Path, help='Use a downloaded christmas-v1.zip')
     args = parser.parse_args()
     try:
-        install(args.archive)
+        install(args.apartment, args.christmas)
     except (OSError, zipfile.BadZipFile) as error:
-        raise SystemExit(f'Could not install the apartment: {error}') from None
+        raise SystemExit(f'Could not install the game: {error}') from None

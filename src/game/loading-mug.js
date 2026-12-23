@@ -355,11 +355,11 @@ function splash(layer) {
   );
 }
 
-export function loadingMug(reduced = false) {
-  const mug = document.createElement('div');
-  mug.className = 'loading-mug';
-  mug.setAttribute('aria-hidden', 'true');
-  const prefix = `mug${++serial}-`;
+export function loadingLayers(kind) {
+  const stage = document.createElement('div');
+  stage.className = 'loading-prop loading-' + kind;
+  stage.setAttribute('aria-hidden', 'true');
+  const prefix = `prop${++serial}-`;
   function layer(art, frames, x = 0, y = 0, w = 300, h = 210, cx = x + w / 2, cy = y + h / 2) {
     const node = document.createElement('div');
     Object.assign(node.style, {
@@ -369,9 +369,14 @@ export function loadingMug(reduced = false) {
       height: `${h / 2.1}%`,
     });
     node.innerHTML = `<svg viewBox="${x} ${y} ${w} ${h}">${art}</svg>`.replaceAll('@', prefix);
-    mug.append(node);
+    stage.append(node);
     if (frames) node.animate(frames, cycle);
   }
+  return { stage, layer, fly };
+}
+
+export function loadingMug(reduced = false) {
+  const { stage: mug, layer } = loadingLayers('mug');
   const cuts = reduced
     ? ''
     : `<clipPath id="@wall"><path d="${wall}"/></clipPath>

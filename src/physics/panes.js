@@ -436,7 +436,7 @@ function pattern(p, hit, limit) {
   const count = Math.min(fanLimit, Math.floor(limit));
   const tile = p.kind === 'ceramic' && p.role === 'tile',
     shower = p.role === 'showerScreen';
-  if (tile ? count < 12 : count < 2 || p.kind !== 'glass' || (!shower && p.role !== 'window')) return;
+  if (tile ? count < 12 : count < 2 || p.kind !== 'glass' || (!shower&&p.role!=='window'&&p.winter?.type!=='glazing')) return;
   const frame = rectangle(p.mesh.geometry, tile || shower, tile);
   if (!frame) return;
   const { box, d, u, v, short, depth } = frame,

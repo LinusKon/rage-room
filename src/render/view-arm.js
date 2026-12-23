@@ -372,7 +372,8 @@ function angles(x, y, z) {
 
 // Unlike the axe, each implement has a different working point in the fist.
 // The paired poses are wrist positions in view space and rotations in hand space.
-const holds = {
+import {caneHold,caneGrip,strikeCane} from '../christmas/cane.js';
+const holds = {cane:caneHold,
   mallet: {
     at: new T.Vector3(0.223, -0.193, -0.438),
     rest: angles(-11, 30, -6),
@@ -406,7 +407,7 @@ const holds = {
 
 // Curl-plane scales and centre of each cross section in the hand's frame.
 // The drill casing sits above and inboard of the left palm's contact point.
-const grips = {
+const grips={cane:caneGrip,
   axe: [0.78, 0.91, -0.007, -0.082],
   mallet: [0.77, 0.99, -0.006, -0.081],
   pry: [0.74, 0.82, -0.006, -0.081],
@@ -445,7 +446,8 @@ export function createViewArm(view, aspect, hit, end) {
     light.eyeToRoom.value = eye.matrixWorld;
     light.sunFromEye.value.multiplyMatrices(sun.shadow.matrix, eye.matrixWorld);
   }
-  let grip = grips.axe;
+  const guardAt=new T.Vector3(),guardAngle=angles(-11,12,66);
+  let grip=grips.axe;
   let tool = null,
     support,
     active = false,
@@ -639,7 +641,8 @@ export function createViewArm(view, aspect, hit, end) {
   // Warp the native clock smoothly through both web timing landmarks.
   const at = hit / end,
     warp = (CONTACT - at) / (at * (1 - at));
-  function start(u, v, index) {
+  let caneArc=0;
+  function start(u,v,index){caneArc=index;
     raised.set(0.042, heights[index], -0.32 - 0.0065 * index);
     // Walk uses the native centreline. Orbit and photo can target any pixel.
     aim.setFromUnitVectors(
@@ -773,20 +776,22 @@ export function createViewArm(view, aspect, hit, end) {
     wrist.lerp(brace, t);
   }
 
-  function update(age, brightness, gait, resistance, walk, clock = 0, reduced = false) {
+  function update(age,brightness,gait,resistance,walk,clock=0,reduced=false,edge=0){
     const time = clamp(age / end, 0, 1),
       phase = time + warp * time * (1 - time);
     const wave = Math.sin(gait.phase) * gait.weight,
       bob = Math.sin(2 * gait.phase) * gait.weight;
     const breath = Math.sin(clock * 2.3);
-    const recoil = resistance * Math.sin(Math.PI * smoothstep(phase, CONTACT, 0.64));
+    const recoil=edge?resistance*smoothstep(phase,CONTACT,CONTACT+.097)*(1-smoothstep(phase,CONTACT+.11,.66)):
+      resistance*Math.sin(Math.PI*smoothstep(phase,CONTACT,.64));
     idle.set(0.0075 * 1.15 * wave, 0.0078 * (0.82 * bob + 0.36 * breath), 0);
     if (!tool) axePose(phase, recoil);
     else {
       const hold = holds[tool.root.name];
       idle.add(hold.at);
       if (tool.drive) heldPose(hold, clock, reduced);
-      else strikePose(hold, phase, recoil);
+      else if(hold===holds.cane)strikeCane(caneArc,phase,CONTACT,wrist,rotation,idle,tool.tip,recoil);
+      else strikePose(hold,phase,recoil);
     }
     lastClock = clock;
     if (aim.w < 1 && phase < 1) {
@@ -825,7 +830,27 @@ export function createViewArm(view, aspect, hit, end) {
       wrist.y -= 0.009 * settle;
       rotation.multiply(a.setFromAxisAngle(axis.set(1, 0, 0), -0.045 * settle));
     }
-    reach(bones, wrist, rotation, breath, wave, lift);
+    const blow=gait.blow;
+    if(gait.guard){
+      const x=gait.coverX,y=gait.coverY,catching=gait.deflect,side=blow?.side??0;
+      guardAt.set(.175+.077*x-.052*side*catching,-.121+.081*y-.034*catching,-.418+.093*catching);
+      wrist.lerp(guardAt,gait.guard);
+      a.setFromAxisAngle(axis.set(0,0,1),-.212*x-.16*y+.32*catching*side).multiply(guardAngle);
+      rotation.slerp(a,gait.guard);
+    }
+    if(edge&&recoil){
+      wrist.x+=.037*edge*recoil;
+      wrist.z+=.021*recoil;
+      rotation.premultiply(a.setFromAxisAngle(forward,.147*edge*recoil));
+    }
+    if(blow?.hand){
+      const loose=blow.hand*carry;
+      wrist.x-=.056*blow.side*loose;
+      wrist.y-=(.091-.032*blow.high)*loose+1.26*blow.fall;
+      wrist.z+=.055*loose;
+      rotation.premultiply(a.setFromAxisAngle(forward,-.28*blow.side*loose));
+    }
+    reach(bones,wrist,rotation,breath,wave,lift);
     if (support?.group.visible) {
       braceTool(holds[tool.root.name], breath, wave, lift);
       clasp(support.bones, tool.root.name === 'saw' ? grips.rail : grips.housing, phase, recoil, raising);

@@ -1,4 +1,5 @@
 import * as T from 'three';
+import {catchLamps} from '../christmas/loose-light.js';
 import { createRng } from '../util/rng.js';
 import { isAssembly, isCloth, isDown } from '../physics/joints.js';
 
@@ -51,7 +52,8 @@ function sharedRims(batch) {
 // A single instanced draw for both sides of broken joints. No extra physics bodies. Cache the
 // topology only after a break; on undo the current loose flags alone determine the visible rims.
 export function createFray(scene, groups) {
-  const limit = 3072,
+  const winter=scene.userData.christmas;
+  const limit=3072,
     cache = new WeakMap(),
     moving = [];
   const up = new T.Vector3(0, 1, 0),
@@ -70,7 +72,7 @@ export function createFray(scene, groups) {
     poses,
     dirty = false;
   function allocate() {
-    const material = new T.MeshStandardMaterial({ roughness: 0.94, flatShading: true });
+    const material=catchLamps(new T.MeshStandardMaterial({roughness:.94,flatShading:true}),winter);
     mesh = new T.InstancedMesh(new T.ConeGeometry(0.5, 1, 5), material, limit);
     mesh.count = 0;
     mesh.frustumCulled = false;
@@ -78,7 +80,8 @@ export function createFray(scene, groups) {
     poses = new Float32Array(limit * 16);
     scene.add(mesh);
   }
-  function attach(p, rim) {
+  if(winter){allocate();mesh.setColorAt(0,color)}
+  function attach(p,rim){
     const { position, normal: normals, compression } = p.mesh.geometry.attributes;
     const soft = p.kind === 'fabric',
       cloth = isCloth(p),
@@ -86,6 +89,7 @@ export function createFray(scene, groups) {
       mobile = p.loose || isAssembly(p),
       first = mesh.count;
     for (const { a, b, other } of rim) {
+      if(winter&&!p.loose&&p.mesh.geometry.attributes.outside?.getX(a)===-2)continue;
       if (!p.loose && other && (!other.loose || (isAssembly(p) && other.kind !== p.kind))) continue;
       start.fromBufferAttribute(position, a);
       end.fromBufferAttribute(position, b);
@@ -94,7 +98,7 @@ export function createFray(scene, groups) {
         end.add(point.fromBufferAttribute(compression, b));
       }
       const rng = createRng(p.index * 13477 + a * 7919 + b);
-      const count = Math.floor(start.distanceTo(end) * (soft ? 89 : 98) + rng());
+      const count = Math.floor(start.distanceTo(end) * (soft?89:winter?118:98) + rng());
       if (!count) continue;
       normal.fromBufferAttribute(normals, a).add(dir.fromBufferAttribute(normals, b)).normalize();
       // A snapped board leaves bundles along the grain, not needles radiating
@@ -104,13 +108,13 @@ export function createFray(scene, groups) {
       if (across) grain.setComponent(p.axis, Math.sign(across));
       for (let i = 0; i < count && mesh.count < limit; i++) {
         const tuft = soft && !cloth && rng() < (down ? 0.16 : 0.33);
-        const width = tuft ? 0.008 + 0.012 * rng() : soft ? 0.0011 + 0.0016 * rng() : 0.0015 + 0.006 * rng();
+        const width = tuft ? 0.008 + 0.012 * rng() : soft ? 0.0011 + 0.0016 * rng() : winter ? .0007+.0021*rng()**2 : .0015+.006*rng();
         const along = Math.abs(across);
         const length = soft
           ? tuft
             ? 0.009 + 0.016 * rng()
             : 0.009 + 0.04 * rng() ** 2
-          : 0.006 + (0.018 + 0.056 * along) * rng() ** 2;
+          : winter ? .004+(.006+.021*along)*rng()**2.2 : .006+(.018+.056*along)*rng()**2;
         dir
           .set(rng() - 0.5, rng() - (soft ? 0.82 : 0.5), rng() - 0.5)
           .multiplyScalar(soft ? 1.5 : 0.61)
@@ -124,7 +128,7 @@ export function createFray(scene, groups) {
         if (mobile) local.toArray(poses, mesh.count * 16);
         else mesh.setMatrixAt(mesh.count, world.multiplyMatrices(p.fit, local));
         color
-          .setHex(cloth ? 0x887f79 : down ? 0xe7e1d7 : soft ? 0xf3deb0 : rng() < 0.25 ? 0x935226 : 0xe7ae69)
+          .setHex(cloth ? 0x887f79 : down ? 0xe7e1d7 : soft ? 0xf3deb0 : rng()<.25 ? (winter?0xa9713c:0x935226) : winter?0xe9c591:0xe7ae69)
           .multiplyScalar(0.61 + 0.53 * rng());
         mesh.setColorAt(mesh.count++, color);
       }

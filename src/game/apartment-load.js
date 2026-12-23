@@ -1,7 +1,8 @@
+import {progressText} from '../christmas/loading.js';
 export function loadingStep(text) {
   const step = document.querySelector('#game[data-recovering] #graphics-progress') ??
     document.querySelector('#start .room-step');
-  if (step) step.textContent = text;
+  if (step) step.textContent=progressText(step.lang,text);
 }
 
 // Recovery disables Resume, so it must be able to run behind the pause menu.

@@ -723,6 +723,7 @@ function spray({ add, round }, root, finishes) {
   };
 }
 
+import {candyCane} from '../christmas/cane.js';
 export function handTools(native) {
   const catalog = { mallet, pry, drill, saw, spray },
     models = new Map(),
@@ -752,7 +753,11 @@ export function handTools(native) {
     return palette.get(kind);
   }
   return (id) => {
-    if (!Object.hasOwn(catalog, id)) return null;
+    if(id==='cane'){
+      if(!models.has(id))models.set(id,candyCane(native));
+      return models.get(id);
+    }
+    if (!Object.hasOwn(catalog,id)) return null;
     if (!models.has(id)) {
       const root = new T.Group();
       root.name = id;

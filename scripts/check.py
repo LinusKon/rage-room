@@ -29,13 +29,48 @@ def require(ok, reason):
         raise ValueError(reason)
 
 
+def check_room_packs(site, sizes, groups, required):
+    capacity = 2 * 1024 * 1024
+    segments = {}
+    for name in sizes:
+        if not name.startswith('assets/room/'):
+            continue
+        match = re.fullmatch(r'assets/room/((?:cold-)?flat\d+)-(\d{3})-([a-f0-9]{16})\.bin', name, re.ASCII)
+        require(match, f'Unexpected room segment: {name}')
+        group, index, digest = match.groups()
+        segments.setdefault(group + '.bin', []).append((int(index), name, digest))
+    require(segments.keys() == groups.keys(), 'Packed room groups do not match the apartment manifest')
+    for filename, (length, blocks) in groups.items():
+        parts = sorted(segments[filename])
+        require(0 < length <= 22_000_000, f'Invalid apartment chunk: {filename}')
+        with tempfile.TemporaryFile() as mesh:
+            for ordinal, (index, name, digest) in enumerate(parts):
+                require(index == ordinal and 0 < sizes[name] <= capacity and
+                        (ordinal == len(parts) - 1 or sizes[name] == capacity), f'Invalid room segment: {name}')
+                data = (site / name).read_bytes()
+                require(hashlib.sha256(data).hexdigest()[:16] == digest, f'Invalid room segment digest: {name}')
+                mesh.write(data)
+                required.add(name)
+            mesh.seek(0)
+            if blocks:
+                for offset, count, expected in blocks:
+                    stream = zlib.decompressobj()
+                    data = stream.decompress(mesh.read(count), expected + 1)
+                    require(stream.eof and not stream.unused_data and len(data) == expected and
+                            mesh.tell() == offset + count, f'Invalid block in {filename} at {offset}')
+                require(not mesh.read(1), f'Trailing data in {filename}')
+            else:
+                with gzip.GzipFile(fileobj=mesh, mode='rb') as raw:
+                    require(len(raw.read(length + 1)) == length, f'Invalid apartment chunk length: {filename}')
+
+
 def validate(site):
     require(site.is_dir() and not site.is_symlink(), 'Run npm run build first')
     sizes = {}
     for path in site.rglob('*'):
         require(not path.is_symlink(), 'No links allowed in the site')
         if path.is_dir():
-            require(path == site / 'assets', 'Unexpected directory in build')
+            require(path in (site / 'assets', site / 'assets/room'), 'Unexpected directory in build')
             continue
         require(path.is_file() and path.stat().st_size, 'Expected a nonempty regular file')
         sizes[path.relative_to(site).as_posix()] = path.stat().st_size
@@ -70,25 +105,20 @@ def validate(site):
             require(piece['offset'] == length, 'Unexpected mesh offset')
         chunks[filename] = length + size, blocks
     require(chunks, 'Empty apartment')
-    for filename, (length, blocks) in chunks.items():
-        stem = Path(filename).stem
-        matches = [name for name in sizes if re.fullmatch(rf'assets/{stem}-[\w-]{{8}}\.bin', name, re.ASCII)]
-        require(len(matches) == 1 and 0 < length <= 22_000_000, f'Invalid apartment chunk: {filename}')
-        if blocks:
-            with (site / matches[0]).open('rb') as mesh:
-                for offset, count, expected in blocks:
-                    stream = zlib.decompressobj()
-                    data = stream.decompress(mesh.read(count), expected + 1)
-                    require(stream.eof and not stream.unused_data and len(data) == expected and
-                            mesh.tell() == offset + count, f'Invalid block in {filename} at {offset}')
-                require(not mesh.read(1), f'Trailing data in {filename}')
-        else:
-            with gzip.open(site / matches[0], 'rb') as mesh:
-                require(len(mesh.read(length + 1)) == length, f'Invalid apartment chunk length: {filename}')
+    check_room_packs(site, sizes, chunks, required)
+    for prefix, ext, budget in [('hearth', 'webm', 4_000_000), ('5b-bruno', 'bin', 4_000_000),
+                                ('CREDITS', 'txt', 100_000), ('bout', 'wav', 800_000),
+                                ('sleigh-bell-brawl', 'mp3', 1_200_000),
+                                ('fitout.worker', 'js', 1_500_000), ('three.module', 'js', 1_500_000)]:
+        matches = [p for p in sizes if re.fullmatch(rf'assets/{re.escape(prefix)}-[\w-]{{8}}\.{ext}', p, re.ASCII)]
+        require(len(matches) == 1 and sizes[matches[0]] <= budget, f'Missing or oversized {prefix}')
         required.update(matches)
-    movies = [p for p in sizes if p.endswith('.webm')]
+    movies = [p for p in sizes if p.endswith('.webm') and p not in required]
     require(len(movies) == 1 and re.fullmatch(r'assets/flight-[\w-]{8}\.webm', movies[0], re.ASCII) and
             sizes[movies[0]] < 4_000_000, 'Expected a single menu loop under 4 MB')
+    fire = [name for name in sizes if re.fullmatch(r'assets/fire-en-[a-f0-9]{16}\.mp3', name, re.ASCII)]
+    require(len(fire) == 1, 'Missing or ambiguous fire recording')
+    required.update(fire)
     require(required <= sizes.keys(), f'Missing files: {sorted(required - sizes.keys())}')
     for name in sizes.keys() - required:
         require(re.fullmatch(r'assets/[\w-]+-[\w-]{8}\.(?:js|css|webp|wav|mp3|webm)', name, re.ASCII),
@@ -98,6 +128,8 @@ def validate(site):
         if name.endswith(('.js', '.css', '.html')):
             text = (site / name).read_text(encoding='utf-8')
             require('sourceMappingURL=' not in text, 'Unexpected source map')
+            for part in re.findall(r"""["'](?:\./)?(room/[\w-]+\.bin)["']""", text, re.ASCII):
+                require('assets/' + part in sizes, f'Missing linked segment: {part}')
             for asset in re.findall(r'''["'](?:\./)?(?:assets/)?([\w-]+-[\w-]{8}\.(?:js|css|webp|wav|mp3|webm|jpg|png|bin|json))["']''', text, re.ASCII):
                 require('assets/' + asset in sizes, f'Missing linked asset: {asset}')
     require(sizes['share.jpg'] < 5_000_000, 'X preview exceeds 5 MB')
@@ -110,12 +142,17 @@ def keep_cached_assets(site, previous, expected):
     # session, meshes and audio. Never replace the new entry point or a live URL.
     digest = hashlib.sha256()
     missing = []
-    for source in sorted((previous / 'assets').iterdir()):
-        require(source.is_file() and not source.is_symlink(), 'Invalid previous asset')
+    old_assets = previous / 'assets'
+    for source in sorted(old_assets.rglob('*')):
+        require(not source.is_symlink(), 'Invalid previous asset')
+        if source.is_dir():
+            continue
+        require(source.is_file(), 'Invalid previous asset')
         with source.open('rb') as f:
             data = hashlib.file_digest(f, 'sha256').digest()
-        digest.update(source.name.encode() + b'\0' + data)
-        dest = site / 'assets' / source.name
+        asset = source.relative_to(old_assets).as_posix()
+        digest.update(asset.encode() + b'\0' + data)
+        dest = site / 'assets' / asset
         if not dest.exists():
             missing.append((source, dest))
             continue
@@ -123,6 +160,7 @@ def keep_cached_assets(site, previous, expected):
             require(hashlib.file_digest(f, 'sha256').digest() == data, f'Asset URL reused: {source.name}')
     require(digest.hexdigest() == expected, 'The previous build does not match the published assets')
     for source, dest in missing:
+        dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(source, dest)
     require(sum(p.stat().st_size for p in site.rglob('*') if p.is_file()) < MAX_BYTES, 'Site exceeds the 1 GB budget')
     print(f'Preserved {len(missing)} asset URLs for previously loaded menus', flush=True)
@@ -142,6 +180,94 @@ class Handler(SimpleHTTPRequestHandler):
             super().copyfile(source, outputfile)
         except (BrokenPipeError, ConnectionResetError):
             pass  # Closing the browser interrupts active responses.
+
+
+def check_christmas(browser, url, options):
+    # No test camera or preloaded room. Reach the upstairs fight through
+    # the same link, loading door and controls used by a visitor.
+    page = browser.new_page(viewport={'width': 960, 'height': 600}, has_touch=True,
+                            service_workers='block', accept_downloads=False)
+    errors, read = [], set()
+
+    def local(route):
+        if route.request.method != 'GET' or not route.request.url.startswith(url):
+            errors.append('Request outside the Pages path')
+            route.abort()
+        else:
+            read.add(route.request.url.rsplit('/', 1)[-1])
+            route.continue_()
+
+    def on_console(message):
+        if message.type == 'error':
+            errors.append(message.text[:300])
+        elif message.type == 'warning' and message.text.startswith(('Foley:', 'AudioContext', '5B audio')):
+            print('Audio:', message.text[:300], flush=True)
+
+    page.context.route('**/*', local)
+    page.on('pageerror', lambda e: errors.append(str(e)))
+    page.on('console', on_console)
+    page.on('response', lambda r: errors.append(f'HTTP {r.status} {r.url}') if r.status >= 400 else None)
+    timeout = 120000 if sys.platform == 'darwin' else 300000
+    page.set_default_timeout(timeout)
+    try:
+        page.goto(url + options + '&edition=christmas&start=5b&lang=de')
+        page.locator('#lobby[data-edition=christmas]').wait_for()
+        require(page.locator('#stage video').is_hidden(), 'Wrong edition at 5B')
+        credits = page.locator('#game-credits').evaluate('a=>a.href')
+        require(credits.startswith(url) and 'CC BY-SA 4.0' in page.request.get(credits).text(),
+                'Missing fireplace attribution')
+        observe_startup(page)
+        page.locator('#quick-play').tap()
+        page.locator('#start .loading-bauble').wait_for(state='visible')
+        require(page.locator('#start progress').is_visible(), 'No progress under the Christmas ornament')
+        page.locator('#game[data-state=running]').wait_for()
+        page.locator('#start .loading-bauble').wait_for(state='detached')
+        require(page.evaluate('!window.__christmas && __rage().tool === "cane"'), 'Wrong session')
+        require(not any(p.startswith('5b-bruno-') for p in read), 'Loaded opponent before knocking')
+        # Subscribe before the tap. On a slow GPU the driver's first draw of
+        # 5B can outlast the spoken line between two Playwright queries.
+        page.locator('.ringside output').evaluate('''el => {
+            const changes = new MutationObserver(() => {
+                if (!el.checkVisibility({visibilityProperty: true})) return;
+                const line = el.innerText;
+                console.info('Room: 5B: ' + line);
+                if (line.includes('I said a silent night')) changes.disconnect();
+            });
+            changes.observe(el, {childList: true, subtree: true, attributes: true});
+        }''')
+        with page.expect_console_message(lambda m: m.type == 'error' or m.text.startswith('Room: webglcontextlost') or
+                                         (m.text.startswith('Room: 5B: ') and 'I said a silent night' in m.text)) as answer:
+            page.get_by_role('button', name='Klopfen').tap()
+        require(answer.value.text.startswith('Room: 5B: '), '5B entry failed: ' + answer.value.text[:300])
+        page.keyboard.down('w')
+        try:
+            page.evaluate('''async timeout => {
+                const deadline=performance.now()+timeout;
+                while(__rage().feet[0]>3.8 || !__rage().steps){
+                    if(performance.now()>deadline)throw Error('Could not enter 5B');
+                    await new Promise(requestAnimationFrame);
+                }
+            }''', timeout)
+        finally:
+            page.keyboard.up('w')
+        page.keyboard.press('Escape')
+        page.locator('#undo').click()
+        page.locator('#resume').click()
+        page.get_by_role('button', name='Klopfen').wait_for()
+        require(page.evaluate('__rage().undo===0 && __rage().feet[0]>4.4'), 'Undo left player inside 5B')
+        for name in ('5b-bruno-', '5b-door-', '5b-entrance-', 'bout-'):
+            if not any(p.startswith(name) for p in read):
+                sound = page.locator('#sound').text_content()
+                loaded = sorted(p for p in read if p.startswith(('5b-', 'bout-')))
+                raise ValueError(f'Missing {name} ({sound}, downloaded {loaded})')
+        require(page.evaluate("document.querySelector('figure canvas').getContext('webgl2').getError()") == 0,
+                'WebGL error in 5B')
+        require(not errors, f'Christmas: {errors[:5]}')
+        print('Christmas: project path, audio, touch knock, entry and undo OK', flush=True)
+    finally:
+        if errors:
+            print(f'Christmas errors: {errors[:5]}', flush=True)
+        page.close()
 
 
 def check_title(page):
@@ -597,7 +723,9 @@ def smoke(root, packed_parts, screenshot):
             # driver below so a silent SwiftShader fallback cannot pass this job.
             log = Path(diagnostics) / 'chrome.log'
             browser = pw.chromium.launch(channel='chrome', args=[
-                limit, *WARP, '--enable-logging', f'--log-file={log}',
+                # No speaker on the hosted runner. Chromium processes Web Audio
+                # on its clocked virtual output (AudioManagerBase::MakeAudioOutputStreamProxy).
+                limit, *WARP, '--disable-audio-output', '--enable-logging', f'--log-file={log}',
             ])
         elif software_gl:
             # Xvfb + Mesa uses llvmpipe rather than the headless shell's
@@ -624,7 +752,8 @@ def smoke(root, packed_parts, screenshot):
                     if r.status >= 400 else None)
             page.clock.install()
             page.goto(url + options)
-            require(not page.locator('input, form').count(), 'Unexpected form in a static game')
+            require(page.locator('input, form').count() == 2 and page.locator('#editions input[type=radio][name=edition]').count() == 2,
+                    'Only the two edition switches belong in the static game')
             policy = page.locator('meta[http-equiv="Content-Security-Policy"]').get_attribute('content')
             connections = [d.split() for d in policy.split(';') if d.strip().startswith('connect-src')]
             require(connections == [['connect-src', "'self'", 'blob:', 'data:']], 'External connections enabled')
@@ -710,6 +839,7 @@ def smoke(root, packed_parts, screenshot):
             require(not errors, f'Browser failed: {errors[:5]}')
             print('Chromium: single map, project path, links, social card, old hash and exit OK')
             page.close()
+            check_christmas(browser, url, options)
             check_stalled_start(browser, url, options)
             check_shutdown(browser, url, options)
         finally:
@@ -731,6 +861,7 @@ def check(screenshot=None, previous=None):
     packed_parts = validate(site)
     if previous is not None:
         # Exact asset trees served with earlier menus, pinned to the revisions in pages.yml.
+        keep_cached_assets(site, previous / '0.5.7/dist', 'ea90542d2d12f360819de44aca07a8d9b3974485997617dbc7b5e775571f3559')
         keep_cached_assets(site, previous / '0.5.6/dist', '0696efc41186b9fd0662e95bd87343839e8b33957a120935714ea4f7bc888376')
         keep_cached_assets(site, previous / '0.5.5/dist', 'c6b57ce79be041644c39e3f790a93985928d1cd77600e314363ac6ea0f25b10c')
         keep_cached_assets(site, previous / '0.5.4/dist', '22b8c40fd7cbb791f6946fd2cf6faad40ab8a1d57ebe1882af9e61093527385f')

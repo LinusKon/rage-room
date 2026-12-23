@@ -1,4 +1,6 @@
 import * as T from 'three';
+import {sweepSurface} from '../christmas/walk-surface.js';
+import {heatGuard,retreatReach} from '../christmas/walk-heat.js';
 
 const { clamp } = T.MathUtils;
 const movement = new Set([
@@ -13,7 +15,7 @@ const movement = new Set([
   'ArrowLeft',
   'ArrowRight',
 ]);
-const radius = 0.185;
+const radius = 0.185, stepHeight = 0.20;
 
 // Sweep in the obstacle's frame: the moving door uses its pin frame rather
 // than the empty triangular corners of a rotated world-space bounding box.
@@ -56,12 +58,15 @@ export function controls({
   move,
   footstep,
   nextTrack,
-  live = () => true,
+  live: active = () => true,
   continuous = () => false,
   release = () => {},
 }) {
-  const [left, right, back, near] = room.box;
+  const [left,right,back,near]=room.loft?.bounds??room.box;
+  const live=()=>active()&&!room.duel?.lost;
   const rear = room.rear;
+  const entry=room.duel&&room.parts.find(p=>p?.role==='entryDoor')?.center.clone();
+  let guard,heat;
   const start = new T.Vector3().setFromMatrixPosition(room.bindPose);
   const heading = new T.Euler().setFromRotationMatrix(room.bindPose, 'YXZ');
   const keys = new Set(),
@@ -77,7 +82,7 @@ export function controls({
     lean: 0,
     turn: 0,
     run: 0,
-    airborne: false,
+    airborne: false, heat: 0,
     travel: new T.Vector3(),
     steps: 0,
   };
@@ -133,7 +138,9 @@ export function controls({
     const x = e.clientX - stick.x,
       y = e.clientY - stick.y;
     const scale = Math.max(Math.hypot(x, y), stick.limit);
-    stick.side = Math.abs(x) > 4 ? x / scale : 0;
+    // Suppress thumb wobble about the forward axis, including travel
+    // outside the pad under pointer capture. Preserve a deliberate diagonal.
+    stick.side = Math.abs(x)>Math.max(4,Math.abs(y)*.18) ? x / scale : 0;
     stick.forward = Math.abs(y) > 4 ? -y / scale : 0;
     pad.firstElementChild.style.transform = `translate(${stick.side * stick.limit}px,${-stick.forward * stick.limit}px)`;
   }
@@ -147,6 +154,7 @@ export function controls({
         y: rect.top + rect.height / 2,
         limit: rect.width * 0.3,
       };
+      keys.delete('KeyW');keys.delete('KeyA');keys.delete('KeyS');keys.delete('KeyD');
       pad.setPointerCapture(e.pointerId);
       steer(e);
       unlock();
@@ -159,8 +167,16 @@ export function controls({
   const obstacles = room.parts.filter(
     (p) => p && !p.drape && p.size.length() > 0.185 && !landing?.carries(p),
   );
-  if (landing) obstacles.push(...landing.barriers);
-  const floor = (x, z) => (landing ? landing.floor(x, z) : 0);
+  if(landing)obstacles.push(...landing.barriers);
+  let loftRug;
+  function attach(rows,enclosure){
+    loftRug=rows.find(p=>p.winter.type==='rug');
+    const first=obstacles.length;
+    obstacles.push(...enclosure);
+    for(const p of rows)if(p.size.lengthSq()>.185**2)obstacles.push(p);
+    return ()=>{loftRug=null;obstacles.length=first;close.length=0};
+  }
+  const floor = (x, z) => (landing?landing.floor(x,z,feet.y-start.y):0);
   function overlaps(x, z, min, max) {
     const dx = x - clamp(x, min.x, max.x),
       dz = z - clamp(z, min.z, max.z);
@@ -174,7 +190,8 @@ export function controls({
     if (standing) return standing.kind === 'fabric' ? 'rug' : standing.kind === 'ceramic' ? 'tile' : 'wood';
     const { x, z } = feet,
       level = floor(x, z);
-    if (rugs.some((p) => !p.loose && overlaps(x, z, p.box.min, p.box.max))) return 'rug';
+    if((!room.loft||level<2.7) && rugs.some((p) => !p.loose && overlaps(x, z, p.box.min, p.box.max))) return 'rug';
+    if(level>=2.7 && loftRug?.winter.footing(x,z))return 'rug';
     for (const mesh of room.fallen ?? []) {
       const p = mesh.userData.part;
       if (!p || !p.loose || !mesh.visible || (p.kind !== 'glass' && p.kind !== 'ceramic')) continue;
@@ -184,6 +201,7 @@ export function controls({
       if (Math.abs(contact.y - level) < 0.089 && (contact.x - x) ** 2 + (contact.z - z) ** 2 < 0.052)
         return 'grit';
     }
+    if(room.loft&&level>=2.7)return 'tile';
     for (const p of tiles) {
       const { min, max } = p.box;
       if (x < min.x || x > max.x || z < min.z || z > max.z) continue;
@@ -240,7 +258,8 @@ export function controls({
     const slot = standing.mesh?.userData;
     if (slot?.shard != null && slot.part.shards?.[slot.shard] !== standing) return false;
     const { min, max } = standing.box;
-    return Math.abs(feet.y - start.y - max.y) < 0.001 && overlaps(feet.x, feet.z, min, max);
+    return Math.abs(feet.y-start.y-max.y)<.001 &&
+      touches(standing,feet.x,feet.z,max.y-.001,max.y+.001);
   }
   function vertical(dt, moving) {
     const transfer = !gait.airborne;
@@ -261,7 +280,9 @@ export function controls({
     // player. A lintel, lamp or low ceiling instead clips the upward arc.
     for (const p of close) {
       const { min, max } = p.box;
-      if (max.y <= base + 0.14 || min.y > next + headroom || !overlaps(feet.x, feet.z, min, max)) continue;
+      if(max.y<=base+stepHeight||min.y>next+headroom)continue;
+      const plane=min.y>=level+headroom-.001?min.y:max.y;
+      if(!touches(p,feet.x,feet.z,plane-.001,plane+.001))continue;
       if (min.y >= level + headroom - 0.001 && next + headroom > min.y) {
         next = min.y - headroom;
         lift = 0;
@@ -289,13 +310,29 @@ export function controls({
     }
     feet.y = start.y + Math.max(next, base);
   }
-  function solid(p, level) {
-    return p.box.max.y > level + (gait.airborne ? 0.001 : 0.14) && p.box.min.y < level + headroom - 0.0001;
+  const sole=level=>level+(gait.airborne?.001:stepHeight);
+  function solid(p,level){
+    return p.box.max.y>sole(level)&&p.box.min.y<level+headroom-.0001;
   }
-  function obstacle(x, z, level = floor(x, z)) {
-    if (!Number.isFinite(level) || landing?.overlap(x, z, radius)) return true;
-    gather(x, z);
-    for (const p of close) if (solid(p, level) && overlaps(x, z, p.box.min, p.box.max)) return p;
+  // Upholstery has a rounded crown, often with only one vertex at max.y.
+  // Use its actual projected footprint at the nominal bearing height, not a
+  // 1 mm slice through that vertex. The same contour must guard the jump:
+  // otherwise a rising player can enter a bolster's wider lower half on the
+  // way down, then be displaced by the next strike's overlap recovery.
+  function surface(p,x,z,dx,dz,low,high,t){
+    if(p.kind==='fabric'){
+      low=p.box.min.y-.001;high=p.box.max.y+.001;
+    }
+    return sweepSurface(p,x,z,dx,dz,low,high,radius,t);
+  }
+  function touches(p,x,z,low,high){
+    if(!overlaps(x,z,p.box.min,p.box.max))return false;
+    return !p.mesh?.geometry.attributes?.position||!surface(p,x,z,0,0,low,high,1);
+  }
+  function obstacle(x,z,level=floor(x,z),gathered=false){
+    if (!Number.isFinite(level) ||(!room.loft||level<2.1)&&landing?.overlap(x,z,radius)) return true;
+    if(!gathered)gather(x,z);
+    for (const p of close) if(solid(p,level)&&touches(p,x,z,sole(level),level+headroom))return p;
   }
   function outside(x, z) {
     return (
@@ -306,13 +343,13 @@ export function controls({
       (rear && (x - rear.x) * rear.normalX + (z - rear.z) * rear.normalZ < radius + 0.02)
     );
   }
-  function blocked(x, z) {
-    return outside(x, z) || obstacle(x, z);
+  function blocked(x,z,gathered){
+    const level=floor(x,z);
+    return outside(x,z)||obstacle(x,z,level,gathered)||room.duel?.overlap(x,z,level);
   }
   // Sweep the round footprint to first contact. Both coordinates take the same
   // fraction of the requested step, even at a grazing angle or a sloping wall.
-  function advance(dx, dz) {
-    const { x, z } = feet;
+  function sweep(x,z,dx,dz,level){
     let t = 1;
     if (dx) t = Math.min(t, ((dx > 0 ? right - radius : left + radius) - x) / dx);
     if (dz) t = Math.min(t, ((dz > 0 ? near - radius : back + radius) - z) / dz);
@@ -324,9 +361,25 @@ export function controls({
           ((x - rear.x) * rear.normalX + (z - rear.z) * rear.normalZ - radius - 0.02) / closing,
         );
     }
-    const level = feet.y - start.y;
-    for (const p of close) if (solid(p, level)) t = clipBox(x, z, dx, dz, p.box, t);
-    if (landing) t = landing.clip(x, z, dx, dz, t, clipBox);
+    for(const p of close){
+      if(!solid(p,level))continue;
+      const box=p.box,contact=clipBox(x,z,dx,dz,box,t);
+      if(!p.mesh?.geometry.attributes?.position)t=contact;
+      else if(contact<t||overlaps(x,z,box.min,box.max))
+        t=surface(p,x,z,dx,dz,sole(level),level+headroom,t);
+      if(t<=0)return 0;
+    }
+    if(landing&&(!room.loft||level<2.1))t=landing.clip(x,z,dx,dz,t,clipBox);
+    if(room.duel)t=room.duel.clip(x,z,dx,dz,level,t);
+    return t;
+  }
+  function advance(dx,dz,escaping=false){
+    const {x,z}=feet,level=feet.y-start.y;
+    let t=sweep(x,z,dx,dz,level);
+    if(heat&&!escaping){
+      const stop=heat.clip(x,z,dx,dz,level,t);
+      if(stop<t){gait.heat=1;t=stop}
+    }
     if (t < 1) {
       // Stay just outside so a parallel step is clear. Never inch forward
       // by another rounding error while holding into the same contact.
@@ -350,14 +403,14 @@ export function controls({
       // the aiming direction between steps and the jump arc are independent.
       const stride = weight * (1 + 0.68 * run),
         wave = Math.cos(phase);
-      const sway = 0.015 * wave * stride + 0.01 * lean;
+      const sway = (0.01 + 0.015 * wave * stride) * lean;
       camera.position.x += Math.cos(look.y) * sway;
       camera.position.z -= Math.sin(look.y) * sway;
       const dip = compression * Math.sin(landingAge * 18) * Math.exp(-landingAge * 8.5);
       camera.position.y += stride * (0.018 * Math.sin(2 * phase - 0.98) - 0.0035 * Math.cos(4 * phase)) - dip;
       const jolt = Math.sin(recoil * 4.4) * recoil * recoil;
       head.x += 0.004 * stride * Math.sin(2 * phase - 0.38) + jolt * 0.014 - 0.16 * dip;
-      head.z += -0.0055 * stride * wave - 0.016 * lean - 0.09 * turn + tilt * jolt;
+      head.z += -(0.016 + 0.0055 * stride * wave) * lean - 0.09 * turn + tilt * jolt;
     }
     camera.quaternion.setFromEuler(head);
     camera.updateMatrixWorld();
@@ -366,11 +419,17 @@ export function controls({
   // The wheel captures keydown, but keyup always reaches the window. Record
   // both edges without moving, stealing focus or rearming a cancelled hold.
   function trackMovement(e) {
-    if (!movement.has(e.code)) return false;
-    if (!e.repeat) keys.add(e.code);
+    if (!movement.has(e.code)||room.duel?.lost) return false;
+    if (!e.repeat) {
+      if(stick&&e.code.startsWith('Key'))releaseStick();
+      keys.add(e.code);
+    }
     return true;
   }
-  function halt(keepMovement = false) {
+  let push=0,pushX=0,pushZ=0;
+  function halt(keepMovement=false){
+    push=0;room.duel?.lower();
+    gait.heat=0;guard?.clear();
     if (keepMovement !== true) keys.clear();
     else for (const code of keys) if (code.startsWith('Arrow')) keys.delete(code);
     cancelLock?.();
@@ -387,8 +446,8 @@ export function controls({
   function unstick() {
     const pos = feet;
     if (!outside(pos.x, pos.z) && !obstacle(pos.x, pos.z, pos.y - start.y)) return;
-    function place(x, z) {
-      if (blocked(x, z)) return false;
+    function place(x,z,gathered){
+      if(blocked(x,z,gathered)) return false;
       grounded();
       pos.set(x, start.y + floor(x, z), z);
       halt(true);
@@ -400,7 +459,9 @@ export function controls({
         const angle = (j * Math.PI) / 16;
         const x = clamp(pos.x + Math.sin(angle) * i * 0.045, left + radius, right - radius);
         const z = clamp(pos.z + Math.cos(angle) * i * 0.045, back + radius, near - radius);
-        if (place(x, z)) return;
+        if(room.loft&&!j&&(i-1)%8===0)gather(clamp(pos.x,left+radius,right-radius),
+          clamp(pos.z,back+radius,near-radius),radius+(i+7)*.045);
+        if(place(x,z,!!room.loft))return;
       }
     // A broad tabletop can cover the entire local search. The original spawn may itself be obstructed.
     if (place(start.x, start.z)) return;
@@ -414,8 +475,9 @@ export function controls({
     camera.quaternion.setFromRotationMatrix(room.bindPose);
     look.copy(heading);
     look.z = 0;
-    gait.steps = 0;
-    halt();
+    gait.steps=0;
+    if(room.loft&&new URLSearchParams(location.search).get('start')==='5b')player.threshold(true);
+    else halt();
     unstick();
     camera.updateMatrixWorld();
     change();
@@ -441,10 +503,18 @@ export function controls({
   }
   function step(dt) {
     if (!dt || !live()) return;
+    const burn=room.duel?.burn,level=feet.y-start.y;
+    gait.heat=0;heat=null;
+    if(burn?.active.length&&level<2.735){
+      heat=guard??=heatGuard(radius,headroom,entry,clipBox);
+      heat.sync(burn,feet.x,feet.z);
+      if(heat.hot(feet.x,feet.z,level))gait.heat=2;
+      else heat.clear();
+    }
     if (
-      !stick &&
+      !gait.heat && !stick &&
       !keys.size &&
-      !velocity.lengthSq() &&
+      !push&&!velocity.lengthSq()&&
       !gait.weight &&
       !gait.turn &&
       !gait.lean &&
@@ -469,7 +539,11 @@ export function controls({
       y0 = feet.y,
       z0 = feet.z,
       wasAir = gait.airborne;
-    if (forward || side) {
+    if(gait.heat===2){
+      velocity.set(0,0);
+      gather(x0,z0,radius+(heat.planning?retreatReach:.15));
+      heat.retreat(x0,z0,level,dt,floor,sweep,advance,standing||gait.airborne);
+    }else if (forward || side) {
       // Smooth acceleration only. The current controls own the direction;
       // release, opposing keys and a centred stick all stop immediately.
       const ax = (side * cos - forward * sin) * speed,
@@ -488,7 +562,12 @@ export function controls({
           advance(-forward * sin * distance, -forward * cos * distance);
       }
     }
-    const mx = feet.x - x0,
+    if(push){
+      const rest=Math.max(0,push-dt/.245),d=.42*(push*push-rest*rest);
+      gather(feet.x,feet.z,radius+d);
+      push=advance(pushX*d,pushZ*d)?0:rest;
+    }
+    const mx=feet.x-x0,
       mz = feet.z - z0,
       walked = Math.hypot(mx, mz);
     if (walked < 1e-7 || velocity.lengthSq() < 0.0001) velocity.set(0, 0);
@@ -616,7 +695,48 @@ export function controls({
   for (const event of ['pointercancel', 'lostpointercapture']) canvas.addEventListener(event, cancelPointer);
   // Also catch releases outside the canvas if capture was displaced or a
   // browser delivered the final pointer event to a different element.
-  window.addEventListener('pointerup', cancelPointer);
+  window.addEventListener('pointerup',cancelPointer);
+  function useDoor(){return room.duel?.knock(camera)||landing?.use(camera,player)}
+  if(room.duel){
+    const buttons=room.duel.touch;
+    if(buttons){
+      buttons.use.addEventListener('pointerdown',e=>{
+        if(!live()||e.button!==0)return;
+        e.preventDefault();unlock();useDoor();
+      });
+      buttons.guard.addEventListener('pointerdown',e=>{
+        if(!live()||e.button!==0)return;
+        e.preventDefault();unlock();buttons.guard.setPointerCapture(e.pointerId);
+        room.duel.block(e.pointerId,true);
+      });
+      for(const type of ['pointerup','pointercancel','lostpointercapture'])
+        buttons.guard.addEventListener(type,e=>room.duel.block(e.pointerId,false));
+      // Keyboard and assistive activation have no pointerdown. Clicks
+      // attached to an actual pointer must not repeat its action on release.
+      buttons.use.addEventListener('click',e=>{
+        if(e.detail||e.pointerType||!live())return;
+        unlock();useDoor();
+      });
+      buttons.guard.addEventListener('click',e=>{
+        if(e.detail||e.pointerType||!live())return;
+        unlock();room.duel.block('button',!room.duel.guarding);
+      });
+      buttons.guard.addEventListener('blur',()=>room.duel.block('button',false));
+      for(const type of ['keydown','keyup'])buttons.guard.addEventListener(type,e=>{
+        if(e.code!=='Space'&&e.code!=='Enter')return;
+        e.preventDefault();
+        if(e.repeat||!live())return;
+        if(type==='keydown')unlock();
+        room.duel.block('button',type==='keydown');
+      });
+    }
+    canvas.addEventListener('contextmenu',event=>event.preventDefault());
+    // Pointer events only report down/up for the first/last mouse button.
+    // Releasing right while left is still down must lower the guard too.
+    canvas.addEventListener('mousedown',e=>{if(e.button===2&&live())room.duel.block('mouse',true)});
+    window.addEventListener('mouseup',e=>{if(e.button===2)room.duel.block('mouse',false)});
+    window.addEventListener('pointercancel',()=>room.duel.block('mouse',false));
+  }
   window.addEventListener('pointercancel', cancelPointer);
   document.addEventListener('pointerlockchange', () => {
     if (!locked()) halt();
@@ -628,7 +748,9 @@ export function controls({
       halt();
       return;
     }
-    if (e.code === 'KeyR' && nextTrack) {
+    if(e.code==='KeyB'&&room.duel){
+      e.preventDefault();if(!e.repeat)room.duel.block('key',true);
+    }else if(e.code==='KeyR'&&nextTrack){
       if (e.shiftKey || e.repeat || e.defaultPrevented || e.isComposing || document.hidden) return;
       e.preventDefault();
       nextTrack();
@@ -637,7 +759,7 @@ export function controls({
       e.preventDefault();
       if (!e.repeat) {
         unlock();
-        if (!landing?.use(camera, player)) grab?.();
+        if(!useDoor())grab?.();
       }
     } else if (e.code === 'Space' || e.code === 'Enter') {
       if (e.target.tagName === 'BUTTON') return;
@@ -658,6 +780,7 @@ export function controls({
     'keyup',
     (e) => {
       keys.delete(e.code);
+    if(e.code==='KeyB')room.duel?.block('key',false);
       if (e.code === 'Enter') stop('Enter');
       if (e.code === 'KeyE') room.textiles?.drapes.release();
     },
@@ -668,7 +791,14 @@ export function controls({
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) halt();
   });
-  const player = {
+  const player = {attach,
+    shove(yaw){pushX=Math.sin(yaw);pushZ=Math.cos(yaw);push=1},
+    fall(dt){if(gait.airborne){vertical(dt,false);pose()}},
+    threshold(arrival=false){
+      const x=arrival?5.68:4.76;
+      grounded();feet.set(x,start.y+landing.floor(x,5.59,room.loft.level),5.59);
+      look.set(arrival?.2:0,Math.PI*.5,0);halt();
+    },
     step,
     reset,
     unstick,
