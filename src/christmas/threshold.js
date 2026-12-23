@@ -137,12 +137,17 @@ export function frontDoor(studio,loft,light,oak){
   }
   pose(0,0);
   const ray=new T.Raycaster(),aim=new T.Vector2(),hits=[];
-  function facing(camera){
+  // The last steps slope down away from the sill. The player's foot height
+  // on them differs from the apartment floor even within knocking distance.
+  function nearby(camera){
     const {x,y,z}=camera.position;
-    if(x<pivotX||x>pivotX+1.96||y<loft.level+.55||z<4.96||z>6.22)return false;
+    return x>=pivotX&&x<=pivotX+1.96&&y>=loft.level+.55&&z>=4.96&&z<=6.22;
+  }
+  function facing(camera){
+    if(!nearby(camera))return false;
     ray.setFromCamera(aim,camera);ray.far=2;hits.length=0;
     ray.intersectObject(leaf,false,hits);
     return !!hits.length;
   }
-  return {pose,facing,bindSconce:light.bindSconce};
+  return {pose,facing,nearby,bindSconce:light.bindSconce};
 }

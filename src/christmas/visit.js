@@ -148,6 +148,6 @@ export function visit(game){
     hit(event){duel.hit(event);music()},pick:(ray,distance)=>duel?.pick(ray,distance),canHit:hit=>duel?.canHit(hit),
     draw:camera=>duel?.draw(camera),disturb:hit=>duel?.disturb(hit),
     get effects(){return warming?null:duel?.effects},
-    get staging(){return !!warming&&age>=.63&&game.input.level>=level-.36},
+    get staging(){return !!warming&&age>=.63&&door.nearby(game.camera)},
     get lost(){return duel?.lost},get guarding(){return duel?.guarding},get waiting(){return !!pending}};
 }
