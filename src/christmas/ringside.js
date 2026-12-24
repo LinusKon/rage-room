@@ -19,20 +19,40 @@ export function ringside(stage,guard,hearts){
     <div class="rival"><span>Bruno</span><meter min="0" max="${guard}" aria-label="Bruno"></meter></div>
     <div class="rival boxer"><span>Santa</span><meter min="0" max="${guard}" aria-label="Santa"></meter></div></div>
     <output aria-live="polite" hidden><span></span><span></span></output>
-    <div class="duel-heat" role="status" hidden>${german?'Zu heiß! Zur Wohnungstür.':'Too hot! Head for the front door.'}</div>`;
+    <div class="duel-heat" role="status" hidden>${german?'Zu heiß! Zur Wohnungstür.':'Too hot! Head for the front door.'}</div>
+    <div class="duel-entry" hidden>
+      <span class="entry-number">5B</span>
+      <div role="status" aria-atomic="true"><strong></strong>
+        ${german?'Die Tür öffnet sich automatisch.':'The door opens automatically.'}</div>
+      <progress hidden value="0" aria-label="${german?'Ladefortschritt für 5B':'5B loading progress'}"></progress>
+    </div>`;
   stage.append(bar);
-  const [flash,score,caption,heat]=bar.children,[guest,host,boxer]=score.querySelectorAll('meter');
+  const [flash,score,caption,heat,entry]=bar.children,[guest,host,boxer]=score.querySelectorAll('meter');
+  const phaseName=entry.querySelector('strong'),progress=entry.querySelector('progress');
+  const phases=german?{hands:'Werkzeug loslassen',loading:'Wohnung wird geladen',linking:'Grafik wird vorbereitet',ready:'Bruno kommt zur Tür'}:
+    {hands:'Release your tool',loading:'Loading the apartment',linking:'Preparing graphics',ready:'Bruno is coming to the door'};
+  function admission(phase,done,total){
+    if(!phase){entry.hidden=true;return}
+    if(entry.hidden||entry.dataset.phase!==phase){
+      phaseName.textContent=phases[phase];entry.dataset.phase=phase;
+      progress.hidden=!total;entry.hidden=false;
+    }
+    if(total){
+      if(progress.max!==total)progress.max=total;
+      if(progress.value!==done)progress.value=done;
+    }
+  }
   guest.setAttribute('aria-label',german?'Du':'You');
   const hint=score.querySelector('.duel-hint');
   const [reply,shout]=caption.children,boxerName=boxer.previousElementSibling;
   const words=german?{
     exit:'E · Grüne Wohnungstür öffnen',stairs:'Die Treppe hoch zu 5B',bath:'Schlag die Seitenwand des Whirlpools ein.',
     dripping:'Unten tropft Wasser von der Decke.',out:'Das Feuer ist aus.',
-    knock:'E · An 5B klopfen',waiting:'Klopf, klopf …',retry:'5B konnte nicht laden. E · Noch mal klopfen',
+    knock:'E · An 5B klopfen',retry:'5B konnte nicht geladen werden. E · Noch mal klopfen',
     windup:'B oder rechte Maustaste halten',parry:'Abgewehrt!',counter:'Jetzt kontern!',lost:'Bruno setzt dich vor die Tür.',yielded:'Bruno gibt auf.',
   }:{exit:'E · Open the green front door',stairs:'Up the stairs to 5B',bath:'Smash the side of the hot tub.',
     dripping:'Water is dripping through the ceiling downstairs.',out:'The fire’s out.',
-    knock:'E · Knock on 5B',waiting:'Knock, knock …',retry:'5B couldn’t load. E · Knock again',
+    knock:'E · Knock on 5B',retry:'5B couldn’t load. E · Knock again',
     windup:'Hold B or right-click to block',parry:'Blocked!',counter:'Counter now!',lost:'Bruno shows you the door.',yielded:'Bruno gives up.'};
   const santa=german?{
     alert:'B: mit Santa boxen · E: gehen lassen',lost:'Santa setzt dich vor die Tür.',yielded:'Santa gibt auf.',
@@ -52,6 +72,7 @@ export function ringside(stage,guard,hearts){
     touch={use,guard,labels,door:false,keyboard:matchMedia('(any-hover: hover)').matches};
     if(!touch.keyboard){
       words.exit=german?'Grüne Wohnungstür öffnen':'Open the green front door';
+      words.retry=german?'5B konnte nicht geladen werden.':'5B couldn’t load.';
       words.windup=german?'Blocken halten':'Hold Block';
       santa.alert=german?'Mit Santa boxen?':'Box with Santa?';
     }
@@ -64,8 +85,13 @@ export function ringside(stage,guard,hearts){
     const div=meter.parentNode;
     if(div.hidden===visible)div.hidden=!visible;
     if(!visible)return;
-    if(meter.value!==actor.hp)meter.value=actor.hp;
-    div.classList.toggle('focus',actor===focus);div.classList.toggle('struck',actor.thump>0);
+    const struck=actor.thump>0&&actor.taken>0;
+    if(meter.value!==actor.hp||struck&&!div.classList.contains('struck')){
+      meter.value=actor.hp;
+      meter.style.setProperty('--left',100*actor.hp/meter.max+'%');
+      meter.style.setProperty('--before',100*(actor.hp+actor.taken)/meter.max+'%');
+    }
+    div.classList.toggle('focus',actor===focus);div.classList.toggle('struck',struck);
   }
   function draw(p,here,guide,dialogue,santaLine='',match,prompt,hot=false){
     if(heat.hidden===hot){heat.hidden=!hot;bar.classList.toggle('too-hot',hot)}
@@ -104,7 +130,7 @@ export function ringside(stage,guard,hearts){
       const held=String(!!p.blocking);
       if(guard.getAttribute('aria-pressed')!==held)guard.setAttribute('aria-pressed',held);
     }
-    const line=(!p.life&&result)||dialogue||((!knocking||touch.keyboard)&&words[prompt])||
+    const line=(!p.life&&result)||dialogue||((!knocking||touch.keyboard||prompt==='retry')&&words[prompt])||
       ((!show||guide==='out'||guide==='dripping'||foe.mode==='yielded')&&words[guide])||result||'';
     if(reply.textContent!==line)reply.textContent=line;
     if(shout.textContent!==santaLine)shout.textContent=santaLine;
@@ -115,7 +141,7 @@ export function ringside(stage,guard,hearts){
     if(alpha){flash.hidden=false;flash.style.opacity=alpha}
     else if(!flash.hidden)flash.hidden=true;
   }
-  return {draw,language,fireLine,touch};
+  return {draw,admission,language,fireLine,touch};
 }
 
 // Project onto the listener's right axis. Keep a short centre zone for

@@ -15,7 +15,7 @@ export function createClinks(audio, camera, box) {
   const tails = new Map(),
     normal = new T.Vector3(),
     change = new T.Vector3(),
-    at = new T.Vector3();
+    at=new T.Vector3(),candidate=audio?.floors?new T.Vector3():at;
   let tick = 0,
     next = 0,
     best,
@@ -67,7 +67,11 @@ export function createClinks(audio, camera, box) {
                 (padded ? 0.31 : 1)) /
               (1 + 0.8 * tail.played);
             if (strength <= level) return;
-            m.solverContactPoint(0, at);
+            m.solverContactPoint(0,candidate);
+            if(audio.floors){
+              if(!audio.floors.at(candidate.y).level)return;
+              at.copy(candidate);
+            }
             best = handle;
             level = strength;
             soft = padded;
@@ -86,7 +90,7 @@ export function createClinks(audio, camera, box) {
         earPan(at, camera, box),
         tail.cloth,
         tail.radius,
-        soft || tail.played ? undefined : tail.study,
+        soft||tail.played?undefined:tail.study,at.y,
       );
       next = tick + 6;
       tail.next = tick + Math.ceil(60 * (0.14 + 0.07 * tail.played));

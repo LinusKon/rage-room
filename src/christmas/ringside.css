@@ -19,6 +19,9 @@
 .ringside .incoming .duel-hint{color:#ffb595;overflow:hidden}
 .ringside .incoming .duel-hint::after{content:'';position:absolute;inset:auto 0 0;height:3px;background:#ff865e;transform:scaleX(var(--loaded))}
 .ringside meter{display:block;appearance:none;width:clamp(62px,13vw,155px);height:5px;border:none;border-radius:1px;background:#ffffff29;overflow:hidden}
+.ringside .rival meter{background-image:linear-gradient(#fff6ba,#ffae65);background-repeat:no-repeat;background-size:var(--left,0%) 100%;transition:background-size .39s ease-out}
+.ringside .struck meter{background-size:var(--before,0%) 100%;transition:none}
+@media(prefers-reduced-motion:reduce){.ringside .rival meter{transition:none}}
 .ringside meter::-webkit-meter-bar{background:none;border:0;height:5px}
 .ringside meter::-webkit-meter-optimum-value{background:#ebc583}
 .ringside div:first-child>meter::-webkit-meter-optimum-value{background:#fff6e4}
@@ -31,6 +34,21 @@
 .ringside .deflected{background:radial-gradient(ellipse at center,transparent 35%,#ffda814d 80%,#fff0ca 100%)}
 .ringside output{bottom:max(10%,env(safe-area-inset-bottom));max-width:84%;width:max-content;border-radius:10px;padding:9px 15px;text-align:center;font-size:clamp(15px,1.3vw,21px);line-height:1.3;text-wrap:balance}
 .ringside output span{display:block}
+/* Below the tool dock and track title, above the sight line. The rotating
+   brass rim signals activity; transfer and graphics have their own counts. */
+.ringside .duel-entry{position:absolute;top:calc(max(14px,env(safe-area-inset-top)) + 54px);left:max(10px,env(safe-area-inset-left));right:max(10px,env(safe-area-inset-right));margin:auto;width:fit-content;display:flex;align-items:center;gap:11px;overflow:hidden;padding:9px 16px 10px 11px;border:1px solid #f6ce8373;border-radius:14px;background:linear-gradient(120deg,#38220ff2,#180f0af0);box-shadow:inset 0 1px #ffe4b91f,0 4px 20px #1008064d;color:#f7e8cf;font-size:clamp(12px,1vw,15px);line-height:1.35}
+.ringside .duel-entry strong{display:block;color:#ffdc98;font-size:1.14em;font-weight:600}
+.ringside .entry-number{position:relative;display:grid;place-items:center;flex:none;width:2.1em;height:2.1em;font:italic 18px Georgia,serif;color:#ffe6ac}
+.ringside .entry-number::before{content:'';position:absolute;inset:0;border-radius:50%;border:2px solid #ebc58342;border-top-color:#ffdf9a;animation:entry-turn 1.25s linear infinite}
+@keyframes entry-turn{to{transform:rotate(360deg)}}
+.ringside .duel-entry progress{position:absolute;inset:auto 0 0;appearance:none;width:100%;height:3px;border:0;background:#ebc58330;color:#ffda8d}
+.ringside .duel-entry progress::-webkit-progress-bar{background:none}
+.ringside .duel-entry progress::-webkit-progress-value{background:#ffda8d}
+.ringside .duel-entry progress::-moz-progress-bar{background:#ffda8d}
+.game:not([data-state=running]) .duel-entry,.choosing-tool .duel-entry{display:none}
+@media(prefers-reduced-motion:reduce){.ringside .entry-number::before{animation:none;border-color:#ebc58399}}
+@media(max-width:900px){.ringside.too-hot .duel-entry{top:calc(126px + env(safe-area-inset-top))}}
+@media(max-height:360px){.ringside .duel-entry{padding:5px 12px 6px 8px;gap:8px}.ringside .entry-number{font-size:16px}}
 /* R announces the track. Keep the health bars and the attack warning clear. */
 .ringside:has(.duel-score:not([hidden])) ~ #radio-title{top:auto!important;bottom:max(12px,env(safe-area-inset-bottom))}
 @media(orientation:landscape){

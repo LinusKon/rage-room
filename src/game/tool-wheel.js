@@ -82,7 +82,7 @@ function sector({ id, name, effect, icon }, i) {
   </g>`;
 }
 
-export function createToolWheel({ winter,stage, canvas, enabled, openChange, trackMovement, select, can, applySpray }) {
+export function createToolWheel({ winter,duel,stage, canvas, enabled, openChange, trackMovement, select, can, applySpray }) {
   const tools=winter?standardTools.with(0,{id:'cane',name:'Candy Cane',effect:'Crack and scatter',icon:caneIcon}):standardTools;
   stage.insertAdjacentHTML('beforeend',
     `
@@ -133,13 +133,13 @@ export function createToolWheel({ winter,stage, canvas, enabled, openChange, tra
     toggle.setAttribute('aria-label', `Change tool. Current tool: ${tool.name}`);
   }
   badge();
-  function preview(i) {
-    if (i === active && i >= 0) return;
+  function preview(i,fresh=false){
+    if(!fresh&&i===active&&i>=0)return;
     options[active]?.setAttribute('aria-selected', 'false');
     active = i;
     const tool = tools[i] ?? tools[selected];
     name.textContent = tool.name;
-    effect.textContent = tool.effect;
+    effect.textContent=duel?.weaponHint(tool.id)??tool.effect;
     needle.style.display = i < 0 ? 'none' : '';
     if (i < 0) {
       list.removeAttribute('aria-activedescendant');
@@ -168,7 +168,7 @@ export function createToolWheel({ winter,stage, canvas, enabled, openChange, tra
     toggle.setAttribute('aria-expanded', 'true');
     hint.textContent = held ? 'Release Q' : 'Choose a tool';
     dismiss.hidden = !!held;
-    preview(held ? -1 : selected);
+    preview(held?-1:selected,true);
     list.focus({ preventScroll: true });
   }
   function cancel() {

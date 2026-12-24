@@ -17,9 +17,9 @@ ENTRY = re.compile(r'(?:apartment/[A-Za-z0-9_-]+\.(?:bin|webp|json)|audio/[A-Za-
                    r'(?:wear-and-tear|stud-finder|deadbolt|double-parked|curbside|drop-cloth|glass-tax)\.mp3)|CREDITS\.txt)')
 
 
-CHRISTMAS_URL = 'https://github.com/LinusKon/rage-room/releases/download/christmas-v1/christmas-v1.zip'
-CHRISTMAS_SHA256 = 'f030588288def5f759d28d7b88e3a7c1e16fb020e08139341482652538619d7a'
-CHRISTMAS_SIZE = 27911093
+CHRISTMAS_URL = 'https://github.com/LinusKon/rage-room/releases/download/christmas-v2/christmas-v2.zip'
+CHRISTMAS_SHA256 = 'b7b2e23409254f0d22c67f694248df9332516bde6f57806e33eeb0b6dfff1f4b'
+CHRISTMAS_SIZE = 28026003
 CHRISTMAS_ENTRY = re.compile(r'christmas/(?:CREDITS\.txt|voice/[a-zA-Z0-9_-]+\.mp3|'
                              r'[a-zA-Z0-9_-]+\.(?:bin|json|webp|webm|wav|mp3))')
 
@@ -65,7 +65,7 @@ def install(apartment, christmas):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('apartment', nargs='?', type=Path, help='Use a downloaded apartment-v6.zip')
-    parser.add_argument('christmas', nargs='?', type=Path, help='Use a downloaded christmas-v1.zip')
+    parser.add_argument('christmas', nargs='?', type=Path, help='Use a downloaded ' + CHRISTMAS_URL.rsplit('/', 1)[1])
     args = parser.parse_args()
     try:
         install(args.apartment, args.christmas)

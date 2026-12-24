@@ -107,7 +107,7 @@ def validate(site):
     require(chunks, 'Empty apartment')
     check_room_packs(site, sizes, chunks, required)
     for prefix, ext, budget in [('hearth', 'webm', 4_000_000), ('5b-bruno', 'bin', 4_000_000),
-                                ('CREDITS', 'txt', 100_000), ('bout', 'wav', 800_000),
+                                ('CREDITS', 'txt', 100_000), ('bout', 'wav', 800_000), ('festive', 'wav', 900_000),
                                 ('sleigh-bell-brawl', 'mp3', 1_200_000),
                                 ('fitout.worker', 'js', 1_500_000), ('three.module', 'js', 1_500_000)]:
         matches = [p for p in sizes if re.fullmatch(rf'assets/{re.escape(prefix)}-[\w-]{{8}}\.{ext}', p, re.ASCII)]
@@ -226,6 +226,18 @@ def check_christmas(browser, url, options):
         require(not any(p.startswith('5b-bruno-') for p in read), 'Loaded opponent before knocking')
         # Subscribe before the tap. On a slow GPU the driver's first draw of
         # 5B can outlast the spoken line between two Playwright queries.
+        admission = page.locator('.duel-entry').evaluate_handle('''el => {
+            const phases = new Set();
+            const bar = el.querySelector('progress');
+            const observe = new MutationObserver(() => {
+                if (!el.checkVisibility()) { if (phases.size) observe.disconnect(); return; }
+                if (el.dataset.phase !== 'linking' || (bar.checkVisibility() && bar.max > 0)) {
+                    phases.add(el.dataset.phase);
+                }
+            });
+            observe.observe(el, {subtree:true, attributes:true});
+            return phases;
+        }''')
         page.locator('.ringside output').evaluate('''el => {
             const changes = new MutationObserver(() => {
                 if (!el.checkVisibility({visibilityProperty: true})) return;
@@ -239,6 +251,9 @@ def check_christmas(browser, url, options):
                                          (m.text.startswith('Room: 5B: ') and 'I said a silent night' in m.text)) as answer:
             page.get_by_role('button', name='Klopfen').tap()
         require(answer.value.text.startswith('Room: 5B: '), '5B entry failed: ' + answer.value.text[:300])
+        require({'loading', 'linking'} <= set(admission.evaluate('phases => [...phases]'))
+                and page.locator('.duel-entry').is_hidden(), 'Missing or stuck 5B loading indicator')
+        admission.dispose()
         page.keyboard.down('w')
         try:
             page.evaluate('''async timeout => {
@@ -861,6 +876,7 @@ def check(screenshot=None, previous=None):
     packed_parts = validate(site)
     if previous is not None:
         # Exact asset trees served with earlier menus, pinned to the revisions in pages.yml.
+        keep_cached_assets(site, previous / '0.6.0/dist', '8c00d5dc35b4de8c9c5fbf2f102e6b8172a7419492322f84f2d581a872eded0e')
         keep_cached_assets(site, previous / '0.5.7/dist', 'ea90542d2d12f360819de44aca07a8d9b3974485997617dbc7b5e775571f3559')
         keep_cached_assets(site, previous / '0.5.6/dist', '0696efc41186b9fd0662e95bd87343839e8b33957a120935714ea4f7bc888376')
         keep_cached_assets(site, previous / '0.5.5/dist', 'c6b57ce79be041644c39e3f790a93985928d1cd77600e314363ac6ea0f25b10c')

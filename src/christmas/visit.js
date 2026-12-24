@@ -14,38 +14,79 @@ export function visit(game){
   const {burn}=game.winter;
   const santa=dialogue(audio),channels=[speech,santa];
   let invited=false,primed=false,hot=0,notice,read=0,near=false,doorCheck=0;
-  let pending,prepared,failed=false,installed,warming,duel,age=0,open=0,opening=0;
+  let requested=false,pending,prepared,failed=false,installed,warming,duel,age=0,progressAt=0,open=0,opening=0;
   door.bindSconce(room.parts.find(p=>p?.winter?.key==='ph-number'));
   door.pose(0,0,chips.world);
   function knock(camera){
     if(pending)return true;
     if(duel)return !game.busy()&&duel.dismiss();
     if(!door.facing(camera))return false;
-    if(game.busy())return true;
+    // Finish an ongoing swing before creating the knock's undo checkpoint.
+    // Don't silently eat E (or a tap) on the last frame of the backswing.
+    requested=game.busy();
+    if(requested){hud.admission('hands');drawHUD();return true}
+    hud.admission('loading',0,2);
     if(!failed)remember();
-    failed=false;age=0;near=true;
+    failed=false;progressAt=age=0;near=true;
     const job=pending=new AbortController(),{signal}=job;
+    drawHUD();
     audio.radio.load(signal);
     audio.neighbour('knock');update();
     santa.prepare('ho');
-    const troupe=import('./duel.js').then(module=>module.cast(signal));
-    Promise.all([furnish(level,signal),troupe]).then(([specs,cast])=>{
+    // Two independent preparations, each worth one unit. A slow but
+    // advancing transfer must never have to start from zero on retry.
+    let actors=0,interior=0;
+    function progress(){
+      if(signal.aborted)return;
+      progressAt=age;
+      hud.admission('loading',actors+interior,2);
+    }
+    const troupe=import('./duel.js').then(module=>{
+      signal.throwIfAborted();return module.cast(signal,p=>{actors=p;progress()});
+    });
+    const suite=furnish(level,signal,p=>{interior=p;progress()});
+    Promise.all([suite,troupe]).then(([specs,cast])=>{
       if(!signal.aborted)prepared={specs,cast};
     }).catch(error=>{
-      if(signal.aborted)return;
-      job.abort();audio.radio.load(null);pending=null;failed=true;speech.stop();santa.reset();door.pose(0,0,chips.world);
-      console.error('5B:',error);update();
+      if(!signal.aborted){job.abort();prepared={error}}
     });
     return true;
   }
+  function fail(error){
+    pending.abort();pending=prepared=warming=null;failed=true;
+    duel?.remove();installed?.remove(true);installed=duel=null;
+    audio.radio.load(null);
+    if(speech.key==='door')speech.stop();
+    santa.reset();door.pose(0,0,chips.world);hud.admission();
+    console.error('5B:',error);relight();update();
+  }
+  function prepare(dt){
+    if(prepared){
+      if(prepared.error)throw prepared.error;
+      installed=mount(game,prepared.specs);
+      duel=prepared.cast(game,installed.parts,speech,santa);
+      warming=installed.stage(duel.group);
+      prepared=null;
+      hud.admission('linking',0,warming.total);
+    }else if(warming){
+      if(warming.step(dt)){
+        warming=null;relight();hud.admission('ready');
+      }else hud.admission('linking',warming.done,warming.total);
+    }else if(!duel&&age-progressAt>45)throw Error('5B loading stalled');
+  }
   // Damaging a prop starts a pursuit, not a fight. Wait for Bruno's
   // first committed swing, a direct hit or Santa accepting the challenge.
-  function music(){
+  function fighting(){
     const p=duel?.state;
-    audio.radio.engage(!!(duel?.here&&p.life&&
-      (duel.santa.state==='fight'||p.hp&&(p.hp<idle.hp||p.swings))));
+    return !!(duel?.here&&p.life&&
+      (duel.santa.state==='fight'||p.hp&&(p.hp<idle.hp||p.swings)));
   }
+  function music(){audio.radio.engage(fighting())}
   function step(dt){
+    if(requested){
+      if(!door.facing(game.camera)){requested=false;hud.admission()}
+      else if(!game.busy())knock(game.camera);
+    }
     const before=age;
     hot=game.input.gait.heat?1.2:Math.max(0,hot-dt);
     if(!speech.key)read=Math.max(0,read-dt);
@@ -55,16 +96,9 @@ export function visit(game){
       if(before<.66&&age>=.66)speech.speak('door',4);
       const tap=age<.62?knocks.reduce((n,t)=>n+(age>=t&&age-t<.175?Math.sin((age-t)*Math.PI/.175):0),0):0;
       if(before<.63)door.pose(0,tap);
-      if(prepared){
-        installed=mount(game,prepared.specs);
-        duel=prepared.cast(game,installed.parts,speech,santa);
-        warming=installed.stage(duel.group);
-        prepared=null;
-      }else if(warming&&warming()){
-        warming=null;relight();
-      }
+      try{prepare(dt)}catch(error){fail(error)}
       if(duel&&!warming&&age>.78&&speech.key!=='door'){
-        if(!opening&&dt){audio.neighbour('latch');duel.reveal()}
+        if(!opening&&dt){hud.admission();audio.neighbour('latch');duel.reveal()}
         opening+=dt;open=MathUtils.smoothstep(opening,0,.84);
         door.pose(open,0,chips.world);relight();
         if(open===1){pending=null;speech.speak('entrance')}
@@ -81,7 +115,7 @@ export function visit(game){
       hud.touch.door=game.input.level<2.1&&room.landing.facing(game.camera);
       doorCheck=.11;
     }
-    const prompt=pending?(speech.key||opening?null:'waiting'):!duel&&near?(failed?'retry':'knock'):null;
+    const prompt=near&&!pending&&!requested&&!duel?(failed?'retry':'knock'):null;
     drawHUD(prompt);
     // Keep ticking the warmup and speech. After the final knock the ring
     // is still; opening the leaf invalidates the scene through relight().
@@ -89,7 +123,7 @@ export function visit(game){
   }
   function guide(){
     if(read>0)return notice;
-    if(!invited||!burn.active.length||burn.leak.extinguished)return;
+    if(pending||requested||!invited||!burn.active.length||burn.leak.extinguished)return;
     if(duel?.here)return 'bath';
     return game.input.feet.x>2.33||game.input.level>2.1?'stairs':'exit';
   }
@@ -113,7 +147,7 @@ export function visit(game){
     santa:duel&&santa.snapshot()}}
   function restore(state){
     ({invited,notice,read}=state);hot=0;
-    pending?.abort();pending=prepared=warming=null;failed=false;
+    pending?.abort();pending=prepared=warming=null;requested=failed=false;hud.admission();
     if(!state.duel){speech.reset();primed=false}
     speech.restore(state.line);
     if(state.duel){
@@ -143,11 +177,12 @@ export function visit(game){
       voices:channels.filter(v=>v.key).map(v=>({key:v.key,role:v.speaker,time:v.elapsed,progress:v.progress,playing:v.playing}))};
   }
   return {step,knock,burn,alert,restore,snapshot,status,touch:hud.touch,
+    weaponHint:tool=>fighting()?duel.weaponHint(tool):null,
     block(source,down){duel?.block(source,down);if(down&&duel)music()},lower:()=>duel?.lower(),
     overlap:(x,z,y)=>duel?.overlap(x,z,y),clip:(x,z,dx,dz,y,t)=>duel?duel.clip(x,z,dx,dz,y,t):t,
     hit(event){duel.hit(event);music()},pick:(ray,distance)=>duel?.pick(ray,distance),canHit:hit=>duel?.canHit(hit),
     draw:camera=>duel?.draw(camera),disturb:hit=>duel?.disturb(hit),
     get effects(){return warming?null:duel?.effects},
     get staging(){return !!warming&&age>=.63&&door.nearby(game.camera)},
-    get lost(){return duel?.lost},get guarding(){return duel?.guarding},get waiting(){return !!pending}};
+    get lost(){return duel?.lost},get guarding(){return duel?.guarding},get waiting(){return requested||!!pending}};
 }

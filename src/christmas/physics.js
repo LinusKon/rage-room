@@ -8,6 +8,7 @@ import {tableBearing} from './table-fracture.js';
 import {glassContact} from './glass-contact.js';
 import {seamContact} from './seam-contact.js';
 import {ribbonContact} from './ribbon-contact.js';
+import {firContact,firBearing} from './fir-contact.js';
 import {icingContact} from './icing-contact.js';
 import {placeSettings} from './place-settings.js';
 import {primeWood} from './wood-set.js';
@@ -90,6 +91,7 @@ function needleRaycast(ray,hits){
 // boards and table tops. A local desk cut only drops the load over its hole.
 const down=new T.Vector3(0,-1,0);
 function supportTest(child,parent){
+  if(parent.winter?.type==='trunk')return firBearing(child,parent);
   if(parent.winter?.loft&&!['gift','lid'].includes(parent.winter.type))
     return bathBearing(child,parent)??tableBearing(child,parent)??bearingTest(child,parent);
   if(parent.winter?.type==='prepTop'||parent.winter?.type==='board')return bearingTest(child,parent);
@@ -215,7 +217,8 @@ export function holidayJoints(room,scene,divide,kick,chips,active){
   const context={room,scene,chips,divide,kick,loseSupport};
   const settings=placeSettings(context),seam=seamContact(context),icing=icingContact(context);
   const strands=fibres(scene),dinner=feastContact(context,strands);
-  const reactions={settings,seam,icing,ribbon:ribbonContact(context),glass:glassContact(context),strands};
+  const fir=firContact(context);
+  const reactions={settings,seam,icing,ribbon:ribbonContact(context),glass:glassContact(context),strands,fir};
   const effects=Object.values(reactions);
   function register(parts){
     const base=joints.length,lower=loads.length,bath=jackets.length;
@@ -234,6 +237,7 @@ export function holidayJoints(room,scene,divide,kick,chips,active){
       if(p.winter.key.startsWith('spa-tub-side-'))jackets.push(joint);
       else joints.push(joint);
       settings.register(p,parents);
+      fir.register(p,parents);
       if(p.stockKind==='bread')edibleCaps(p);
       if(!p.winter.loft&&p.winter.type==='produce'&&p.winter.key.startsWith('feast-'))dinner.register(p);
       if(parents.some(parent=>!parent.winter&&parent.role!=='entryDoor'))loads.push(joint);
@@ -296,6 +300,8 @@ export function holidayJoints(room,scene,divide,kick,chips,active){
       }
       changed?.add(p);
     }
+    if(spent)fir.consume(spent,hit,rng??createRng(hit.seed+223));
+    reactions.ribbon.release(root,hit,spent);
     hit.broken+=n;
     if(spent||hit.broken!==before)room.refresh();
   }
@@ -399,6 +405,7 @@ export function holidayJoints(room,scene,divide,kick,chips,active){
     const strong=hit.tool==='mallet'||hit.tool==='saw'||hit.tool==='drill'||hit.tool==='pry'||hit.landing;
     const whole=!p.loose,leaf=p.shards?.[hit.shard??0]??p;
     hit.broken=0;hit.scatter=0;
+    if(fir.strike(p,hit,rng))return;
     if(p.winter.loft){
       if((whole||p.shards)&&(type==='gift'||type==='lid'||type==='rug'))return loft.peel(p,hit,rng,firstCut);
       if(icing.strike(p,hit,rng))return;
@@ -430,6 +437,7 @@ export function holidayJoints(room,scene,divide,kick,chips,active){
     if(type==='cookie'||type==='wax')hit.spill={kind:type==='cookie'?'crumb':'shaving',origin:hit.point};
     room.refresh();
   }
-  function draw(){settings.draw();strands.draw()}
-  return {register,strike,after,step,draw,weave:seam.weave,slide,consume,restore,snapshot,status};
+  function draw(){settings.draw();strands.draw();fir.draw()}
+  return {register,strike,after,step,draw,weave:seam.weave,slide,consume,restore,snapshot,status,
+    get awake(){return reactions.ribbon.awake}};
 }

@@ -100,6 +100,23 @@ export function combustion(atlas,parts,consume,ceiling=ceilingLeak()){
   const signal=parts.find(p=>p?.broadcast).broadcast;
   let carry=0,time=0,awake=false,scars=0,crown=0,peak=0,first=null,treeAt=0,flash=0,revision=0;
   let warm=false,visiting=false,coals=0;
+  // Track the ceiling layer even before the upstairs rooms are mounted.
+  // A banked ember smokes less than open flame; neither hot wax nor a
+  // historical ignition is a source. Vent the residue in at most 7 seconds.
+  let smoke=0,previousSmoke=0;
+  function ventilate(){
+    previousSmoke=smoke;
+    if(!active.length){
+      smoke=Math.max(0,smoke-tick/7);
+      return;
+    }
+    const load=active.length-.8*coals;
+    const target=.28+.72*load/(14+load);
+    smoke+=(target-smoke)*tick/(target>smoke?4:9);
+  }
+  function loftSmoke(){
+    return previousSmoke+(smoke-previousSmoke)*(carry/tick);
+  }
   function supply(water){
     visiting=!!water;
     ceiling.supply(water);
@@ -195,6 +212,7 @@ export function combustion(atlas,parts,consume,ceiling=ceilingLeak()){
   }
   function step(){
     time+=tick;revision++;
+    ventilate();
     if(ceiling.moving())ceiling.advance(tick);
     if(leak.landed){
       for(const w of wicks)if(w.seconds<7&&!w.p.shards){
@@ -205,7 +223,7 @@ export function combustion(atlas,parts,consume,ceiling=ceilingLeak()){
     // An empty flat can drip for a minute after the last ember goes out.
     // Don't traverse or repaint the entire atlas just to advance the water.
     if(!active.length&&!warm&&!flash&&!pending()){
-      awake=ceiling.moving();
+      awake=ceiling.moving()||smoke>0||previousSmoke>0;
       if(!awake)carry=0;
       return false;
     }
@@ -265,7 +283,7 @@ export function combustion(atlas,parts,consume,ceiling=ceilingLeak()){
     if(!awake){
       flash=0;
       for(const c of cells)unbind(c);
-      awake=ceiling.moving();
+      awake=ceiling.moving()||smoke>0||previousSmoke>0;
       if(!awake)carry=0;
     }
     // A melted backlight also needs a display tick in a stationary room.
@@ -283,12 +301,13 @@ export function combustion(atlas,parts,consume,ceiling=ceilingLeak()){
   }
   function snapshot(){
     if(!time&&!carry&&!leak.source)return null;
-    return {time,carry,peak,flash,first,treeAt,awake,warm,visiting,ceiling:ceiling.snapshot(),heat:heat.slice(),age:age.slice(),
+    return {time,carry,peak,flash,first,treeAt,awake,warm,visiting,smoke,previousSmoke,ceiling:ceiling.snapshot(),heat:heat.slice(),age:age.slice(),
       soot:atlas.soot.snapshot(),wicks:wicks.map(w=>w.seconds)};
   }
   function restore(s){
     time=s?.time??0;carry=s?.carry??0;peak=s?.peak??0;flash=s?.flash??0;first=s?.first??null;treeAt=s?.treeAt??0;awake=s?.awake??false;
     warm=s?.warm??false;visiting=s?.visiting??false;ceiling.restore(s?.ceiling);
+    smoke=s?.smoke??0;previousSmoke=s?.previousSmoke??0;
     if(s){heat.set(s.heat);age.set(s.age)}else{heat.fill(0);age.fill(0)}
     wicks.forEach((w,i)=>{w.seconds=s?.wicks[i]??0});
     atlas.soot.restore(s?.soot);
@@ -307,10 +326,10 @@ export function combustion(atlas,parts,consume,ceiling=ceilingLeak()){
     const touched=new Set();let native=0;
     for(const c of cells)if(age[c.k]){touched.add(c.part.winter?.type??c.part.role);if(!c.part.winter)native++}
     return {time,first,ignited:!!first,leak:{...leak},scars,native,touched:[...touched],burning:active.length,coals,crown,peak,treeAt,
-      awake:awake||pending()||ceiling.moving(),
+      loftSmoke:loftSmoke(),awake:awake||pending()||ceiling.moving(),
       ash:parts.filter(p=>p?.ash).length,fallen:wicks.filter(w=>w.p.loose&&w.seconds<7&&!w.p.shards).length};
   }
-  return {advance,restore,snapshot,active,status,supply,leak,get ignited(){return !!first},
+  return {advance,restore,snapshot,active,status,supply,leak,get ignited(){return !!first},get loftSmoke(){return loftSmoke()},
     get awake(){return awake||pending()||ceiling.moving()},get flash(){return flash},get revision(){return revision},
     get time(){return time+carry},get fraction(){return Math.min(1,carry/tick)},wick:p=>wicksByPart.get(p).seconds<7&&!p.shards};
 }

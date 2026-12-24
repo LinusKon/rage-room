@@ -86,8 +86,8 @@ export function winterFoley(play,cues,{LANDING,DETAIL,SWING,BREAK,CONTACT}){
     }else if(sound==='hit'||sound==='ouch'||sound==='bootHit'){
       const out=sound==='hit',boot=sound==='bootHit',recent=!out&&stroke>=0&&now-stroke<.49;
       const pan=out?centre+width*side*.23:.75*centre+(recent?width*hand*.33:0);
-      const heavy=boot||attack==='mallet',edge=out?(attack==='axe'||attack==='pry'):recent&&blade;
-      const weight=heavy?1.3:recent?drive:1,pace=rate*(heavy?.8:attack==='cane'?1.12:1);
+      const heavy=boot||attack==='mallet'||attack==='saw',edge=out?(attack==='pry'||attack==='drill'):recent&&blade;
+      const weight=heavy?1.3:recent?drive:1,pace=rate*(attack==='saw'?.74:heavy?.8:attack==='cane'?1.12:1);
       play('bout',now,.99*power,pan,pace,7900,CONTACT,take(ring.punch));
       play('bout',now+.005,.61*weight,pan*.71,.78*pace,1640,CONTACT,take(ring.coat));
       if(edge)play('bout',now+.006,.19,pan,1.19*rate,8500,DETAIL,take(ring.steel),.064);
@@ -114,34 +114,39 @@ export function winterFoley(play,cues,{LANDING,DETAIL,SWING,BREAK,CONTACT}){
     const level=scoring?.19:tool==='saw'||tool==='drill'?.48:.87;
     play('festive',now,level*force,pan,rate,9800,scoring?DETAIL:CONTACT,take(festive[tool]));
   }
-  let nextJet=0,nextDrip=0,lastSteam=0;
+  let nextJet=0,nextSlap=0,nextSteam=0;
   function surge(now,flow,pan){
     if(now<nextJet)return;
     nextJet=now+.34+.08*random();
     play('festive',now,.39*flow,pan,.81+.21*flow+.06*spread(),2400+6700*flow,DETAIL,take(festive.jet));
   }
-  function drip(now,{state,taps},camera){
-    if(now<nextDrip)return;
+  function drip(now,{state,taps},camera,hit,cold){
     const eye=camera.position,axes=camera.matrixWorld.elements;
-    // Choose a real, audible outlet rather than one stereo click for every
-    // drop. The level and pace fade with the remaining head of water.
-    let power=0,pan=0;
-    for(const t of taps)if(t.hit){
-      const x=t.x-eye.x,z=t.z-eye.z,r2=x*x+z*z;
-      const energy=t.hit/(1+.34*r2);
-      power+=energy;
-      if(power*random()<energy)pan=(x*axes[0]+z*axes[2])/Math.sqrt(.61+r2);
+    // Many crowns can open on the same tick. Play the strongest one at
+    // the listener, never a second, independently timed rain simulation.
+    let site,power=0;
+    if(hit)for(const t of taps)if(t.pulse){
+      const x=t.x-eye.x,z=t.z-eye.z;
+      const energy=Math.min(1,t.hit*11)/(1+.66*(x*x+z*z));
+      if(energy>power){power=energy;site=t}
     }
-    const near=Math.min(1,Math.sqrt(power));
-    nextDrip=now+(.16+.27*random())/(.5+near);
-    if(near)play('festive',now,.34*near,pan,1+.17*spread(),8100,DETAIL,take(festive.drip));
-    if(state.steam>.09&&state.quenched!==lastSteam){
+    if(site){
+      const x=site.x-eye.x,z=site.z-eye.z,near=Math.sqrt(power),d=Math.hypot(x,z,.87);
+      const pan=(x*axes[0]+z*axes[2])/d;
+      // A substantial packet slaps; in between hear smaller beads in the
+      // puddle. No queued voices, no fixed hi-hat rhythm under a full leak.
+      const slap=site.hit>.014&&now>=nextSlap;
+      if(slap)nextSlap=now+.16+.22*random();
+      const level=slap?.89:.35,rate=(slap?.87:1.04)+.095*spread();
+      play('festive',now,near*level,pan,rate,11600/(1+.10*d),DETAIL,take(slap?festive.slap:festive.drip));
+    }
+    if(cold&&state.steam>.09&&now>=nextSteam){
       const x=state.hotX-eye.x,z=state.hotZ-eye.z,d=Math.hypot(x,z,1);
       const side=(x*axes[0]+z*axes[2])/d;
       play('festive',now,.35*state.steam/(1+.18*d),side,.85+.14*spread(),8600,DETAIL,festive.steam[0]);
-      lastSteam=state.quenched;
+      nextSteam=now+.43;
     }
   }
-  function reset(){stroke=-1;hand=nextJet=nextDrip=lastSteam=0;cries.bruno=cries.santa=null}
+  function reset(){stroke=-1;hand=nextJet=nextSlap=nextSteam=0;cries.bruno=cries.santa=null}
   return {swing,neighbour,hurt,sole,fracture,debris,meal,surge,drip,reset};
 }

@@ -140,9 +140,9 @@ export function practicals(scene,parts,{snow,atlas,signal,fields,lights},consume
   mount();
   const pose=new T.Object3D(),offset=new T.Vector3(),wick=new T.Vector3();
   const right=new T.Vector3(),listener=new T.Vector3(),toward=new T.Vector3();
-  let heard=-1,gain=0,cutoff=0;
+  let heard=-1,gain=0,cutoff=0,landed=0,quenched=0;
   function sound(camera){
-    if(!burn.active.length){
+    if(!burn.active.length||!audio.floors.down.level){
       if(heard!==-1)audio.fire(0,0);
       heard=-1;return;
     }
@@ -159,11 +159,8 @@ export function practicals(scene,parts,{snow,atlas,signal,fields,lights},consume
         power+=source*source;received+=level*level;
         if(level>loudest){loudest=level;toward.subVectors(c.at,listener)}
       }
-      // The combustion atlas belongs to the lower flat. Pass smoothly
-      // from its 2.74 m ceiling through the stair flight to the upper flat.
-      const slab=T.MathUtils.smoothstep(listener.y,2.74,4.06);
-      cutoff=T.MathUtils.lerp(10800/(1+.045*toward.lengthSq()),510,slab);
-      gain=(1-.69*slab)*Math.min(1,Math.sqrt(received/Math.max(1,power/2.25)));
+      cutoff=10800/(1+.045*toward.lengthSq());
+      gain=Math.min(1,Math.sqrt(received/Math.max(1,power/2.25)));
       toward.normalize();
     }
     right.setFromMatrixColumn(camera.matrixWorld,0);
@@ -173,8 +170,12 @@ export function practicals(scene,parts,{snow,atlas,signal,fields,lights},consume
     steam.update(time);snow.value=time;
     fire.material.uniforms.seconds.value=time;
     screen();gas.update(reduced.matches?0:burn.time);
-    rain.update(camera,reduced.matches?0:burn.time,burn.revision);
-    if((ceiling.state.tail||ceiling.state.steam)&&camera.position.y<2.77)audio.drip(ceiling,camera);
+    rain.update(camera,burn.time,burn.revision,reduced.matches);
+    // Consume each real impact once, even upstairs or muted. A stationary
+    // view, pause, or restored snapshot must not replay an earlier splash.
+    const water=ceiling.state,hit=water.landed>landed,cold=water.quenched>quenched;
+    landed=water.landed;quenched=water.quenched;
+    if((hit||cold)&&camera.position.y<2.77)audio.drip(ceiling,camera,hit,cold);
     sound(camera);
     for(const group of floors)draw(group,camera,time);
     lights.update(camera.position);
@@ -209,7 +210,7 @@ export function practicals(scene,parts,{snow,atlas,signal,fields,lights},consume
     if(halos.instanceColor)halos.instanceColor.needsUpdate=true;
     if(candles){fire.count=j;fire.instanceMatrix.needsUpdate=true}
   }
-  return {sugar,steam,burn,gas,update,mount,bindActor:lights.bindActor,
+  return {sugar,steam,burn,gas,ceiling,air:fields.air,update,mount,bindActor:lights.bindActor,
     get sockets(){return floors.at(-1).sources},
     get lit(){return floors.reduce((n,g)=>n+g.halos.count,0)},get candles(){return fire.count},
     get screen(){return signal.driver?.y??0}};
