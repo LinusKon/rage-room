@@ -56,12 +56,30 @@ export const windTime=p=>attacks[p.attack].wind*(p.burst?.82:1);
 export const flankTime=p=>p.bait?.57:.39;
 export const canFollow=(p,d)=>!!p.contact&&!p.deflected&&!p.burst&&!p.blocking&&p.runIn<=.85&&d<=1.34;
 
+// The light hand tools can punish an exposed guard. Heavy tools need no
+// opening. Contact on steel jars the grip, not the full force of the motor.
+const force={spray:0,cane:1,pry:1.5,mallet:2,drill:2.5,saw:3};
+const openingBonus=tool=>tool==='cane'||tool==='pry'?1:0;
+export function weaponHint(tool){
+  const n=force[tool],bonus=openingBonus(tool);
+  if(tool==='spray')return 'Blinds · No damage';
+  return bonus?`${n} HP · Counter ${n+bonus}`:`${n} HP per hit`;
+}
+export function takeHit(actor,event,interrupt,counter){
+  const {tool,steel,zone,side}=event;
+  const points=force[tool]+(interrupt||counter?openingBonus(tool):0);
+  if(interrupt)actor.interrupted++;
+  actor.taken=event.damage=Math.min(actor.hp,steel?Math.min(points,2):points);
+  actor.hp-=actor.taken;
+  actor.thump=.25;actor.zone=zone;actor.side=side;
+}
+
 // Direction is the line of the blow. The offset of that line from the
 // body's axis supplies the moment, not the normal of a fold in his gown.
 // duration, travel, downward load, torsion, motor frequency
 const tools={
   mallet:[.56,.28,1,.87,0], axe:[.47,.19,.57,1.1,0], cane:[.4,.145,.14,1.18,0],
-  pry:[.48,.17,.22,1.55,0], saw:[.41,.12,.19,.92,9], drill:[.36,.105,.08,.75,14],
+  pry:[.48,.17,.22,1.55,0], saw:[.52,.245,.33,1.43,9], drill:[.42,.165,.12,.96,14],
   spray:[.43,0,0,0,0],
 };
 const centres={head:1.57,chest:1.26,belly:.91,arm:1.19,leg:.36};

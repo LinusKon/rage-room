@@ -10,6 +10,11 @@
 #editions input:checked+span{color:#251913;background:#fffaf4;text-shadow:none}
 #editions input:focus-visible+span{outline:3px solid white;outline-offset:4px}
 .lobby.apartment #quick-play{margin:0;width:100%;max-width:clamp(272px,24vw,354px)}
+.lobby.apartment #quick-play:disabled{cursor:wait;opacity:.65}
+.lobby.apartment #quick-play:disabled svg{border:2px solid currentColor;border-bottom-color:transparent;border-radius:50%;animation:menu-boot 1s linear infinite}
+.lobby.apartment #quick-play:disabled path{visibility:hidden}
+@keyframes menu-boot{to{transform:rotate(360deg)}}
+@media(prefers-reduced-motion:reduce){.lobby.apartment #quick-play:disabled svg{animation:none}}
 .christmas .apartment #quick-play svg{color:#ffdb86}
 .christmas .apartment #stage img{object-position:70% 50%}
 .christmas .apartment .veil{background:linear-gradient(90deg,#0c110fe6 -15%,#0d0c074a 37%,transparent 74%),linear-gradient(0deg,#24150b66,transparent 74%)}

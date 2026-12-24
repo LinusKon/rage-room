@@ -141,7 +141,7 @@ export function controls({
     // Suppress thumb wobble about the forward axis, including travel
     // outside the pad under pointer capture. Preserve a deliberate diagonal.
     stick.side = Math.abs(x)>Math.max(4,Math.abs(y)*.18) ? x / scale : 0;
-    stick.forward = Math.abs(y) > 4 ? -y / scale : 0;
+    stick.forward = Math.abs(y)>Math.max(4,Math.abs(x)*.18) ? -y / scale : 0;
     pad.firstElementChild.style.transform = `translate(${stick.side * stick.limit}px,${-stick.forward * stick.limit}px)`;
   }
   if (pad) {
@@ -317,8 +317,7 @@ export function controls({
   // Upholstery has a rounded crown, often with only one vertex at max.y.
   // Use its actual projected footprint at the nominal bearing height, not a
   // 1 mm slice through that vertex. The same contour must guard the jump:
-  // otherwise a rising player can enter a bolster's wider lower half on the
-  // way down, then be displaced by the next strike's overlap recovery.
+  // otherwise a rising player can enter the wider lower half of a bolster.
   function surface(p,x,z,dx,dz,low,high,t){
     if(p.kind==='fabric'){
       low=p.box.min.y-.001;high=p.box.max.y+.001;
@@ -378,7 +377,7 @@ export function controls({
     let t=sweep(x,z,dx,dz,level);
     if(heat&&!escaping){
       const stop=heat.clip(x,z,dx,dz,level,t);
-      if(stop<t){gait.heat=1;t=stop}
+      if(stop<t){gait.heat||=1;t=stop}
     }
     if (t < 1) {
       // Stay just outside so a parallel step is clear. Never inch forward
@@ -539,11 +538,7 @@ export function controls({
       y0 = feet.y,
       z0 = feet.z,
       wasAir = gait.airborne;
-    if(gait.heat===2){
-      velocity.set(0,0);
-      gather(x0,z0,radius+(heat.planning?retreatReach:.15));
-      heat.retreat(x0,z0,level,dt,floor,sweep,advance,standing||gait.airborne);
-    }else if (forward || side) {
+    if (forward || side) {
       // Smooth acceleration only. The current controls own the direction;
       // release, opposing keys and a centred stick all stop immediately.
       const ax = (side * cos - forward * sin) * speed,
@@ -560,6 +555,14 @@ export function controls({
         const distance = rest * stride * speed;
         if (advance(side * cos * distance, -side * sin * distance) === 1)
           advance(-forward * sin * distance, -forward * cos * distance);
+      }
+    }
+    if(gait.heat===2){
+      if(feet.x!==x0||feet.z!==z0)heat.clear();
+      else{
+        velocity.set(0,0);
+        gather(x0,z0,radius+(heat.planning?retreatReach:.15));
+        heat.retreat(x0,z0,level,dt,floor,sweep,advance,standing||gait.airborne);
       }
     }
     if(push){

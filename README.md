@@ -16,7 +16,7 @@ The menu plays a 3.6 MB tour of the painted apartment. With reduced motion or so
 
 [Play Christmas Edition](https://linuskon.github.io/rage-room/?edition=christmas) · [Start at 5B](https://linuskon.github.io/rage-room/?edition=christmas&start=5b)
 
-Use the candy cane (1) to tip a candle by the tree. When the room catches fire, open the green front door with E, take the stairs and knock on 5B. Break through the side of the hot tub to send water through the ceiling. Face the attacker and hold B or right-click to block. Sidestep the kick, then counter. Look at Santa on the sofa and press B to box or E to let him go. On a touchscreen, tap Door, Knock, Box or Let go. Hold Block. Undo works on both floors, including the fire, the leak, the fight and the knock. Dialogue is always in English.
+Use the candy cane (1) to tip a candle by the tree. When the room catches fire, open the green front door with E, take the stairs and knock once on 5B. Watch the loading indicator. Bruno opens the door when the apartment is ready. Break through the side of the hot tub to send water through the ceiling and put out the fire downstairs. Face the attacker and hold B or right-click to block. Sidestep the kick, then counter. Look at Santa on the sofa and press B to box or E to let him go. On a touchscreen, tap Door, Knock, Box or Let go. Hold Block. Undo works on both floors, including the fire, the leak, the fight and the knock. Dialogue is always in English.
 
 The TV fireplace is adapted from [Kaminfeuer by Larvis](https://commons.wikimedia.org/wiki/File:Kaminfeuer.webm). Both the loop and its brightness track are licensed under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/). The Christmas pack includes the credits and rights for its other media.
 
@@ -52,7 +52,7 @@ The drill and West Coast stations each play three tracks. Put the spray can away
 
 ## Run locally
 
-Use Node.js 24, npm and Python 3.11 or newer. The first setup downloads the [apartment pack](https://github.com/LinusKon/rage-room/releases/tag/apartment-v6) and [Christmas pack](https://github.com/LinusKon/rage-room/releases/tag/christmas-v1) from GitHub Releases and checks both SHA-256 sums before installing them in `content/`.
+Use Node.js 24, npm and Python 3.11 or newer. The first setup downloads the [apartment pack](https://github.com/LinusKon/rage-room/releases/tag/apartment-v6) and [Christmas pack](https://github.com/LinusKon/rage-room/releases/tag/christmas-v2) from GitHub Releases and checks both SHA-256 sums before installing them in `content/`.
 
 ```sh
 git clone https://github.com/LinusKon/rage-room.git
@@ -62,7 +62,7 @@ npm run assets
 npm run dev
 ```
 
-Open the local URL printed by Vite. If you already downloaded both packs, use `npm run assets -- /path/to/apartment-v6.zip /path/to/christmas-v1.zip` instead of `npm run assets`. When upgrading from an older pack, move the entire `content/` folder aside first. Mixing packs can include obsolete assets in a build.
+Open the local URL printed by Vite. If you already downloaded both packs, use `npm run assets -- /path/to/apartment-v6.zip /path/to/christmas-v2.zip` instead of `npm run assets`. When upgrading from an older pack, move the entire `content/` folder aside first. Mixing packs can include obsolete assets in a build.
 
 `npm test` runs the physics, materials and controls tests. Both `npm run dev` and `npm run build` prepare the geometry in `packed/` from the installed pack. The browser downloads the whole room up front but unpacks hidden bricks and fragments only when needed. `npm run build` creates a static site in `dist/`. Serve it with `npm run preview` rather than opening the HTML as a file.
 

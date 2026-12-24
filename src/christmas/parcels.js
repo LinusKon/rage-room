@@ -1,5 +1,6 @@
-import { CatmullRomCurve3, Color, Vector3 } from 'three'
-import { bead, box, cord, face, finish, grid, join, swatch, turn } from './craft.js'
+import { CatmullRomCurve3, Vector3 } from 'three'
+import { bead, box, cord, face, finish, grid, join, turn } from './craft.js'
+import { band, gather, satin, wrap } from './satin.js'
 import { carton, deck, wrapping } from './boxboard.js'
 
 const pearl = 0xffedc5, gilt = 0xf3bd61, pine = 0x145e49, wine = 0xab1833
@@ -12,19 +13,6 @@ const packages = [
   [-1.046, 4.850, -.105, .283, .344, .209, 0, 'fir', 0xd19a5a, wine, pine],
   [ -.630, 4.856,  .176, .403, .425, .192, 0, 'plaid', wine, pearl, gilt],
 ]
-
-// Return the fabric at the selvedge. UVs run with the weave around the loop,
-// not through projection space, including the two raised lines of stitching.
-function band(divisions, width, color, sample) {
-  const stops = [-1, -.98, -.923, -.88, -.78, -.4, 0, .4, .78, .88, .923, .98, 1]
-  const shades = [.45, .95, 1.69, .66, 1.03, .91, 1.14, 1, .93, .7, 1.65, .94, .47]
-    .map(k => new Color(color).multiplyScalar(k))
-  return grid(stops.length - 1, divisions, (i, j) => {
-    const a = stops[i], edge = Math.abs(a)
-    const crown = edge === 1 ? -.008 : edge > .9 ? .009 : (1 - a * a) * .041
-    return [sample(j, a, crown * width), shades[i], a * .5 + .5, j * .46]
-  })
-}
 
 function silk(path, width, color, divisions, twist = 0, notch = false) {
   const curve = new CatmullRomCurve3(path.map(p => new Vector3(...p)))
@@ -46,28 +34,6 @@ function silk(path, width, color, divisions, twist = 0, notch = false) {
   })
 }
 
-function wrap(length, h, lip, width, color, cross) {
-  const x = length / 2, e = .00076, lift = cross ? .0021 : 0
-  // Draw the second length through the knot on a slight bias; the two
-  // opposite verticals stay straight rather than twisting around the box.
-  const bias = cross ? .103 * x : 0
-  const folds = [[x - .004 + e, .002, 0], [x - .004 + e, lip - .013, 0], [x - .003, lip - .007, 0],
-    [x + e, lip + .001, 0], [x + e, h - .002, 0], [x + .00028, h + .00028, .785], [x - .002, h + e, Math.PI / 2]]
-  const sides = [-1, 1].map(s => band(folds.length - 1, width, color, (j, a, arch) => {
-    const [u, v, angle] = folds[j]
-    return [s * (u + Math.cos(angle) * arch), v + Math.sin(angle) * arch, s * (bias - a * width / 2)]
-  }))
-  const span = band(8, width, color, (j, a, arch) => {
-    const u = (j / 4 - 1) * (x - .002)
-    return [u, h + e + arch + lift * Math.max(0, 1 - Math.abs(u) / (width * 1.6)), a * width / 2 + bias * u / (x - .002)]
-  })
-  const geometry = join(...sides, span)
-  // The positive end (cut 1) runs down wall 1 (+X), or wall 0 (-Z)
-  // after the cross strap's quarter turn. Cut 0 is the opposite end.
-  geometry.userData.bandSide = cross ? 0 : 1
-  return { geometry, cuts: [...sides, span] }
-}
-
 function rosette(width, rgb, seed) {
   const parts = []
   for (const s of [-1, 1]) {
@@ -85,7 +51,7 @@ function rosette(width, rgb, seed) {
   })
   parts.push(knot)
   for (const g of parts) g.scale(width, width, width)
-  return { geometry: join(...parts), cuts: parts }
+  return { geometry: gather(...parts), cuts: parts }
 }
 
 // Thread a punched and crimped manila tag. Each radial column starts at the
@@ -171,22 +137,22 @@ function drum(red) {
 }
 
 export function parcels(add) {
-  const weave = swatch(64, 64, (u, v) => [0xffffff, .93 + .042 * Math.cos(turn * (23 * u + 3 * v)) + .028 * Math.sin(turn * 28 * v)])
-  const satin = finish(.285, .29, { map: weave }), card = finish(.68), lacquer = finish(.37, .034)
+  const fabric = satin(), card = finish(.68), lacquer = finish(.37, .034)
   packages.forEach(([x, z, yaw, w, d, h, floor, pattern, base, ink, ribbon], i) => {
     const key = `gift${i + 1}`, width = Math.min(.041, Math.min(w, d) * .135)
     const paper = wrapping(pattern, base, ink)
     const lip = h - Math.min(.047, h * .23)
     const put = (type, parent, label, kind, mass, material, model, angle = 0, lift = 0) => {
       for (const geo of [model.geometry, ...model.cuts ?? []]) geo.rotateY(yaw + angle).translate(x, floor + lift, z)
+      if (type === 'lid') model.geometry.userData.cover = { w, d, yaw }
       add({ key: type === 'gift' ? key : `${key}-${type}`, type: type === 'sash' ? 'ribbon' : type,
         parent, label, kind, mass, material, ...model })
     }
     put('gift', 'floor', 'Wrapped present', 'paper', .29, paper, carton(w - .008, d - .008, 0, lip, false, i))
     put('lid', key, 'Gift box lid', 'paper', .078, paper, carton(w, d, lip, h, true, i))
-    put('ribbon', `${key}-lid`, 'Satin ribbon', 'fabric', .011, satin, wrap(w, h, lip, width, ribbon, false))
-    put('sash', `${key}-lid`, 'Cross ribbon', 'fabric', .011, satin, wrap(d, h, lip, width, ribbon, true), Math.PI / 2)
-    put('bow', `${key}-sash`, 'Silk bow', 'fabric', .018, satin, rosette(width, ribbon, i), -.32 + .13 * (i % 3), h + .0026)
+    put('ribbon', `${key}-lid`, 'Satin ribbon', 'fabric', .011, fabric, wrap(w, h, lip, width, ribbon, false))
+    put('sash', `${key}-lid`, 'Cross ribbon', 'fabric', .011, fabric, wrap(d, h, lip, width, ribbon, true, .0515 * d), Math.PI / 2)
+    put('bow', `${key}-lid`, 'Silk bow', 'fabric', .018, fabric, rosette(width, ribbon, i), -.32 + .13 * (i % 3), h + .0026)
     put('tag', `${key}-bow`, 'Holly gift tag', 'paper', .003, card, { geometry: giftTag() }, i === 3 ? -.34 : -1.04, h)
     const train = i === 2 || i === 3 || i === 4
     const toy = train ? engine(i === 2) : drum(i !== 1)

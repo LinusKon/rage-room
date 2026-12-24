@@ -342,8 +342,8 @@ export async function play(data, { qa, audio, pause, startup }) {
   function strike(hit,from) {
     if (!hit || hit.far) return;
     if(hit.rival){
-      if(held?.rival||!duel.canHit(hit))return;
-      checkpoint();if(held)held.rival=true;
+      if(held?.[hit.opponent]||!duel.canHit(hit))return;
+      checkpoint();if(held)held[hit.opponent]=true;
       hit.tool=tool;hit.variant=current?.variant??0;
       duel.hit(hit);
       if(!held){
@@ -358,6 +358,7 @@ export async function play(data, { qa, audio, pause, startup }) {
     hit.pressure??=1;
     if(held&&!from){
       hit.inward = hit.point.clone().sub(camera.position).normalize();
+      if(hit.tool==='saw'&&target.winter?.type==='bough')hit.barRange=camera.position.distanceTo(hit.point);
       if (hit.localNormal && !hit.weave && hit.shard !== -1) {
         const saw = tool === 'saw',
           n = hit.localNormal;
@@ -486,7 +487,6 @@ export async function play(data, { qa, audio, pause, startup }) {
     hits.push(hit);
     mostRecent = clock;
     room.pulse(hit, clock);
-    if (!held || hit.broken) input.unstick();
     update();
   }
   function sustain(dt) {
@@ -503,6 +503,8 @@ export async function play(data, { qa, audio, pause, startup }) {
         hand.copy(hit.normal).transformDirection(camera.matrixWorldInverse);
         if(hand.z<0)hand.negate();
         swing.contactLoad(camera.position.distanceTo(hit.point),false,hand);
+      }else{
+        audio.motor(tool,true);swing.contactLoad(hit.steel?1:.85,false);
       }
       strike(hit);return;
     }
@@ -651,7 +653,7 @@ export async function play(data, { qa, audio, pause, startup }) {
   if (clothHelp) clothHelp.hidden = !drapes;
   if (equipment) {
     for (const tip of document.querySelectorAll('#tool-help,#touch-tool-help')) tip.hidden = false;
-    wheel=createToolWheel({winter:!!winter,
+    wheel=createToolWheel({winter:!!winter,duel,
       stage,
       canvas,
       can,
@@ -744,7 +746,7 @@ export async function play(data, { qa, audio, pause, startup }) {
                 instrument,
                 tool,
                 pressure,
-                samples,study,zone,side,
+                samples,study,zone,side,damage,
               }) => ({
                 id,
                 role,
@@ -759,7 +761,7 @@ export async function play(data, { qa, audio, pause, startup }) {
                 instrument,
                 tool,
                 pressure,
-                samples,study,zone,side,
+                samples,study,zone,side,damage,
               }),
             ),
             phase: current ? (current.landed ? 'recovery' : 'swing') : 'ready',
@@ -881,6 +883,12 @@ export async function play(data, { qa, audio, pause, startup }) {
       return;
     }
     if(duel?.lost)input.fall(dt);else input.step(dt);
+    if(duel){
+      // landing.floor returns NaN off the flights, e.g. beside the open
+      // lower door. There the listener has a height but no tread below it.
+      const level=input.level,tread=room.landing.floor(input.feet.x,input.feet.z,level);
+      audio.floors.listen(Number.isNaN(tread)?level:tread,room.loft.level);
+    }
     if(duel?.step(dt))dirty=true;
     if(duel?.lost&&(current||held)){release();current=queued=null;swing.reset()}
     poseTime += dt;

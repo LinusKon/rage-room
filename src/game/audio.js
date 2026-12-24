@@ -1,5 +1,6 @@
 import {crackle} from '../christmas/crackle.js';
 import {winterFoley} from '../christmas/foley.js';
+import {floorSound} from '../christmas/floor-sound.js';
 import {boutRadio} from '../christmas/bout-radio.js';
 import treeFire from '../../content/christmas/tree-fire.wav?url&no-inline';
 import ring from '../../content/christmas/bout.wav?url&no-inline';
@@ -265,6 +266,7 @@ export function createAudio(button, startup) {
   const buffers=new Map();
   const seasonal=document.body.classList.contains('christmas');
   const foley=seasonal?winterFoley(play,cues,{LANDING,DETAIL,SWING,BREAK,CONTACT}):null;
+  const floors=seasonal?floorSound(impact,land,splash,shuffle):null;
   const returns=seasonal?[...REFLECTIONS,[.081,.38,.033],[.114,-.19,.021]]:REFLECTIONS;
   let speaking=0;
   const voices = new Set();
@@ -353,15 +355,15 @@ export function createAudio(button, startup) {
       nearest = 6.4;
     for (const p of windows)
       if (p.loose) {
-        if((p.winter?.loft??false)!==(eye.y>2.88&&(eye.x<4.54||eye.z<2.83))&&windows.at(-1).winter?.loft)continue;
-      const d=Math.hypot(p.center.x-eye.x,p.center.z-eye.z);
+        if(floors&&!(p.winter?.loft?floors.up:floors.down).level)continue;
+        const d=Math.hypot(p.center.x-eye.x,p.center.z-eye.z);
         if (d < 6.4) {
           nearest = Math.min(d, nearest);
           count++;
         }
       }
     const t = clamp((6.4 - nearest) / 5.4, 0, 1);
-    const opening = t * t * (3 - 2 * t) * (count === 1 ? 0.8 : 1);
+    const opening=(floors?floors.down.level+floors.up.level:1)*t*t * (3 - 2 * t) * (count === 1 ? 0.8 : 1);
     if (opening === outside.opening || (opening && Math.abs(opening - outside.opening) < 0.001)) return;
     outside.opening = opening;
     outside.change?.(context.currentTime, opening);
@@ -431,6 +433,7 @@ export function createAudio(button, startup) {
         // same compressor and both yield space to the two speaking actors.
         output.effects=context.createGain();
         output.effects.connect(output.dry);
+        floors.connect(context,output);
       }
       context.createMediaElementSource(stream).connect(output.music);
       contextFailed = false;
@@ -504,7 +507,8 @@ export function createAudio(button, startup) {
     let landings = 0;
     let weakest;
     for (const voice of voices) {
-      if (voice.priority === LANDING) landings++;
+      if(voice.floor?.level===0){kill(voice);continue}
+      if(voice.priority===LANDING)landings++;
       if (
         !weakest ||
         voice.priority < weakest.priority ||
@@ -525,7 +529,8 @@ export function createAudio(button, startup) {
       resonate(ring.getChannelData(0), sound);
       source.buffer = ring;
     }
-    const voice = connectVoice(context, output, source, rate, cutoff, level, clamp(panValue,-1,1)*.8,sound==='speaker');
+    const voice = connectVoice(context,floors?.current??output,source,rate,cutoff,level,clamp(panValue,-1,1)*.8,sound==='speaker');
+    voice.floor=floors?.current;
     if(sound==='speaker'){
       voice.speaking=true;
       if(++speaking===1)output.effects.gain.setTargetAtTime(.64,context.currentTime,.012);
@@ -1042,7 +1047,7 @@ export function createAudio(button, startup) {
   function fire(level,pan,cutoff){
     if(!audible())return;
     if(!level&&!fireBed)return;
-    fireBed??=crackle(context,output.effects,buffers);
+    fireBed??=crackle(context,floors.down.effects,buffers);
     fireBed(level,pan,cutoff);
   }
   function neighbour(sound,attack,swing,pan=0){
@@ -1101,8 +1106,8 @@ export function createAudio(button, startup) {
   function surge(flow,pan){
     if(audible()&&flow>.01)foley.surge(context.currentTime,flow,pan);
   }
-  function drip(ceiling,camera){
-    if(audible())foley.drip(context.currentTime,ceiling,camera);
+  function drip(ceiling,camera,hit,cold){
+    if(audible())foley.drip(context.currentTime,ceiling,camera,hit,cold);
   }
   function mist(pan){
     if(audible())foley.meal('spray',context.currentTime,.39,pan,1,false);
@@ -1125,8 +1130,7 @@ export function createAudio(button, startup) {
     swing,
     motor,
     rattle,
-    impact,
-    land,
+    floors,impact:floors?.impact??impact,land:floors?.land??land,
     splash,
     footstep,
     shuffle,

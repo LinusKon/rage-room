@@ -40,16 +40,18 @@ jobs:
             echo '::error::Publish only from main at the version tag in package.json.'
             exit 1
           fi
-      - name: Download the two game packs
+      - name: Download the current and cached game packs
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release download apartment-v6 --repo LinusKon/rage-room --pattern apartment-v6.zip --dir "$RUNNER_TEMP"
-          gh release download christmas-v1 --repo LinusKon/rage-room --pattern christmas-v1.zip --dir "$RUNNER_TEMP"
+          for pack in christmas-v2 christmas-v1; do
+            gh release download "$pack" --repo LinusKon/rage-room --pattern "$pack.zip" --dir "$RUNNER_TEMP"
+          done
       - name: Install the locked dependencies and verify both packs
         run: |
           npm ci --ignore-scripts --no-audit --no-fund
-          npm run assets -- "$RUNNER_TEMP/apartment-v6.zip" "$RUNNER_TEMP/christmas-v1.zip"
+          npm run assets -- "$RUNNER_TEMP/apartment-v6.zip" "$RUNNER_TEMP/christmas-v2.zip"
       - name: Run the game tests
         run: npm test
       - name: Build the static site
@@ -60,12 +62,17 @@ jobs:
             previous="$RUNNER_TEMP/previous/$1"
             mkdir -p "$previous"
             git archive "$2" | tar -x -C "$previous"
-            cp -R content "$previous/content"
+            if [[ -n "${3:-}" ]]; then
+              python3 "$previous/scripts/assets.py" "$RUNNER_TEMP/apartment-v6.zip" "$RUNNER_TEMP/$3.zip"
+            else
+              cp -R content "$previous/content"
+            fi
             ln -s "$GITHUB_WORKSPACE/node_modules" "$previous/node_modules"
             npm --prefix "$previous" run build
           }
           rebuild 0.5.4 8c63098d48d05f28be94cb1a8394929517255ede
           rebuild 0.5.5 43f2b02ecef45c346168258864b655dcf7675c8e
+          rebuild 0.6.0 b56489a9c8db2c08070ace9d32968051bac22127 christmas-v1
           rebuild 0.5.7 8ec0e5c93f50d0dd766f60ee0bcf88d0756bb283
           rebuild 0.5.6 af95443a1f38bc469c707ffa02235019b86767e7
       - name: Set up Chromium and Mesa

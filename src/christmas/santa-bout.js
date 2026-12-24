@@ -1,6 +1,6 @@
 import {MathUtils,Vector3} from 'three';
 import {busy,swept,watch} from './duel-space.js';
-import {impulse,travel} from './bruno-motion.js';
+import {impulse,takeHit,travel} from './bruno-motion.js';
 import {punches} from './santa-motion.js';
 import {actorPan} from './ringside.js';
 
@@ -10,7 +10,7 @@ const fresh=()=>({mode:'idle',age:0,hp:maxHp,maxHp,attack:'jab',swings:0,aimX:0,
   helping:false,finale:false,fast:false,highKick:false,lastKick:0,follow:'jab',obstacle:null,
   ready:0,drift:0,advance:0,
   combo:false,missed:false,deflected:false,contact:null,warning:0,opening:false,inviting:false,
-  thump:0,glance:0,resist:0,impact:null,damage:0,zone:'chest',side:1,blocks:0,evaded:0,interrupted:0,flanks:0});
+  thump:0,glance:0,resist:0,impact:null,damage:0,taken:0,zone:'chest',side:1,blocks:0,evaded:0,interrupted:0,flanks:0});
 const circle=.41,rebound=.14,parry=.41,surrender=1.24;
 
 // The guest and the opponent are one person. Only the party owns his
@@ -79,9 +79,7 @@ export function santaBout(game,party,host,space,resolve,voice){
   function hit(event){
     const spray=event.tool==='spray',stagger=!s.resist&&s.mode!=='slash';
     const interrupt=stagger&&!spray&&s.mode==='windup',counter=stagger&&!spray&&s.opening;
-    const amount=spray?0:event.tool==='mallet'||interrupt||counter?2:1;
-    if(interrupt)s.interrupted++;
-    s.hp=Math.max(0,s.hp-amount);s.thump=.25;s.zone=event.zone;s.side=event.side;
+    takeHit(s,event,interrupt,counter);
     event.nx=Math.sin(a.yaw);event.nz=Math.cos(a.yaw);event.seed=s.hp*251;
     event.effect=!s.hp?'Santa yields':spray?'Beard misted':interrupt?'Interrupted':counter?'Countered':stagger?'Staggered':'Hit';
     s.glance=stagger||!s.hp||spray?0:event.side;

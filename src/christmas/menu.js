@@ -19,4 +19,7 @@ export function bindEditions(lobby,image,original,motion,options){
   editions.querySelector(`[value="${initial}"]`).checked=true;
   select(initial);
   editions.addEventListener('change',e=>{select(e.target.value);motion()},options);
+  // The server can paint this button before the entry module reaches
+  // the browser. Play is wired synchronously in this same turn.
+  lobby.querySelector('#quick-play').disabled=false;
 }

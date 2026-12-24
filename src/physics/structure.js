@@ -308,12 +308,12 @@ function* assemble(scene, room, chips, audio, camera) {
   const clinks = createClinks(audio, camera, room.box),
     cracks = new Map();
   const joints = createJoints(byId);
-  const liquids = parts.some((p) => p?.apartment) ? createLiquids(scene, room, audio) : null;
-  const motion = createMobility(room, chips, audio, clinks),
+  const liquids = parts.some((p) => p?.apartment) ? createLiquids(scene,room,audio?.floors??audio) : null;
+  const motion = createMobility(room,chips,audio?.floors??audio,clinks),
     splits = new Set(),
     bores = new Map(),
     active = [];
-  const mechanisms = createMechanisms(room, chips, motion, audio);
+  const mechanisms = createMechanisms(room,chips,motion,audio?.floors??audio);
   yield;
   let physicsTime = 0;
   const waves = createPaneWaves(kick, (hit) => {
@@ -578,17 +578,23 @@ function* assemble(scene, room, chips, audio, camera) {
     const first=fragile.length;
     for(const p of rows)addBody(p);
     targets(rows.map(p=>byId.get(p.id)));
-    const disconnect=winter.register(rows);
+    const disconnect=winter.register(rows),walls=[];
     const size=new T.Vector3(),center=new T.Vector3();
     for(const mesh of backing){
       const box=mesh.geometry.boundingBox;
       box.getCenter(center);box.getSize(size);
-      chips.world.createCollider(R.ColliderDesc.cuboid(size.x*.5,size.y*.5,size.z*.5)
-        .setTranslation(center.x,center.y,center.z).setCollisionGroups(0x00010006).setFriction(.78));
+      walls.push(chips.world.createCollider(R.ColliderDesc.cuboid(size.x*.5,size.y*.5,size.z*.5)
+        .setTranslation(center.x,center.y,center.z).setCollisionGroups(0x00010006).setFriction(.78)).handle);
     }
-    return ()=>{
+    return rollback=>{
       disconnect();fragile.length=first;
       for(const p of rows)fixedKinds.delete(p.handle);
+      // Undo already restored the world. A failed link instead removes
+      // just this closed floor, leaving the simulation downstairs intact.
+      if(rollback){
+        for(const p of rows)chips.world.removeRigidBody(chips.world.getRigidBody(p.handle));
+        for(const handle of walls)chips.world.removeCollider(chips.world.getCollider(handle),false);
+      }
     };
   }
   // Cook expensive hulls under the reticle, never every dormant cell. An
@@ -2055,7 +2061,7 @@ function* assemble(scene, room, chips, audio, camera) {
     },
     get awake() {
       return (
-        landing?.awake ||
+        winter?.awake || landing?.awake ||
         waves.awake ||
         mechanisms.awake ||
         motion.awake ||

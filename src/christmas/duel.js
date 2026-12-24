@@ -7,16 +7,25 @@ import {createNeighbour} from './neighbour.js';
 import {createSanta} from './santa.js';
 import {spaWater} from './spa-tub.js';
 import {pursuit} from './pursuit.js';
-import {action,attacks,blocked,canFollow,choose,flankTime,impulse,parryTime,rebound,restTime,travel,windTime} from './bruno-motion.js';
+import {action,attacks,blocked,canFollow,choose,flankTime,impulse,parryTime,rebound,restTime,takeHit,travel,weaponHint,windTime} from './bruno-motion.js';
 import {actorPan,footfall,lightActor,stageResident} from './ringside.js';
 import {stageParty} from './party.js';
 import {clockwork} from './clockwork.js';
 import {loftAir} from './loft-air.js';
 
-async function loadBruno(signal){
+async function loadBruno(signal,progress){
   const res=await fetch(bruno,{signal});
   if(!res.ok)throw Error(`5B character: HTTP ${res.status}`);
-  const data=await new Response(res.body.pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
+  // Count the compressed scan in flight. Without a comparable length,
+  // chunks still keep the door alive, but don't claim a percentage.
+  const size=res.headers.has('content-encoding')?0:Number(res.headers.get('content-length'));
+  let bytes=0;
+  const stream=res.body.pipeThrough(new TransformStream({transform(chunk,out){
+    bytes+=chunk.byteLength;
+    progress(size?bytes/size:0);
+    out.enqueue(chunk);
+  }}));
+  const data=await new Response(stream.pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
   signal.throwIfAborted();
   const {scene}=await new GLTFLoader().parseAsync(data,'');
   // Embedded images decode independently of fetch. Dispose a late result
@@ -30,11 +39,13 @@ async function loadBruno(signal){
 }
 
 // Build Santa while the scan decodes and the fitout worker builds the rooms.
-export async function cast(signal){
-  const [{actor,discard},santa]=await Promise.all([loadBruno(signal),new Promise(requestAnimationFrame).then(()=>{
+export async function cast(signal,progress){
+  progress(0);
+  const [{actor,discard},santa]=await Promise.all([loadBruno(signal,progress),new Promise(requestAnimationFrame).then(()=>{
     signal.throwIfAborted();return createSanta();
   })]);
   signal.throwIfAborted();
+  progress(1);
   const water=spaWater();
   return (game,parts,speech,santaVoice)=>{
     signal.removeEventListener('abort',discard);
@@ -62,7 +73,7 @@ const fresh=()=>({x:1.04,z:3.47,yaw:1.05,time:0,walk:0,phase:0,steps:0,mode:'idl
   attack:'chop',swings:0,missed:false,impact:null,resist:0,warning:0,aimX:0,aimZ:0,drive:0,
   reads:0,streak:0,deflected:false,burst:false,opening:false,runIn:0,prepared:false,bait:false,direction:1,feints:0,flanks:0,
   ready:0,drift:0,advance:0,
-  contact:null,damage:0,flash:0,blow:null,thump:0,glance:0,evaded:0,interrupted:0,blocks:0,losses:0,down:0,lostTo:null,
+  contact:null,damage:0,taken:0,flash:0,blow:null,thump:0,glance:0,evaded:0,interrupted:0,blocks:0,losses:0,down:0,lostTo:null,
   drop:null,dropAge:0,escaped:false,waiting:false,berth:-1,floor:0,retreat:false,zone:'chest',side:1,blocking:false,complaint:null});
 
 function damageLine(key,kind){
@@ -89,7 +100,7 @@ function encounter(game,parts,speech,santaVoice,troupe){
   for(const person of [actor,troupe.santa])lightActor(person.root,game.winter.bindActor);
   const set=stageResident(group,actor,path),party=stageParty(group,troupe,parts,santaVoice,game,path);
   const clock=clockwork(parts,game);
-  const effects={air:loftAir(game.winter.sockets,level),water:troupe.water};
+  const effects={air:loftAir(game.winter,level,reduced),water:troupe.water};
   const p=fresh(),hits=[],targets=[];
   const space=fightSpace(game,path,p,party.temp),box=santaBout(game,party,p,space,resolve,santaVoice),s=box.s;
   root.traverse(o=>{if(o.isMesh)targets.push(o)});
@@ -480,9 +491,7 @@ function encounter(game,parts,speech,santaVoice,troupe){
     // while his weight is going forward. A mist never gets bonus damage.
     const stagger=!p.resist&&p.mode!=='slash',interrupt=stagger&&!spray&&p.mode==='windup';
     const counter=stagger&&!spray&&p.opening;
-    const damage=spray?0:event.tool==='mallet'||interrupt||counter?2:1;
-    if(interrupt)p.interrupted++;
-    p.hp=Math.max(0,p.hp-damage);p.thump=.25;p.zone=event.zone;p.side=event.side;
+    takeHit(p,event,interrupt,counter);
     event.nx=Math.sin(p.yaw);event.nz=Math.cos(p.yaw);event.seed=p.hp*173;
     event.effect=!p.hp?'Disarmed':spray?'Glasses misted':interrupt?'Interrupted':counter?'Countered':stagger?'Staggered':'Hit';
     p.glance=stagger||!p.hp||spray?0:event.side;
@@ -560,11 +569,11 @@ function encounter(game,parts,speech,santaVoice,troupe){
     effects.air.dispose();effects.water.dispose();
   }
   lower();steps.advance(p,0,0,0);animate();party.animate(input.feet);
-  return {group,effects,step,draw,pick,hit,disturb,overlap,clip,restore,remove,block,lower,state:p,
+  return {group,effects,step,draw,pick,hit,weaponHint,disturb,overlap,clip,restore,remove,block,lower,state:p,
     santa:party.temp,reveal:()=>party.reveal(input.feet),dismiss:box.dismiss,ringside,
     snapshot:()=>({host:{...p},box:{...s},steps:steps.snapshot(),party:party.snapshot(),clock:clock.snapshot()}),get here(){return here},get guarding(){return !!held.size},
     // The tool owns repeat timing. A new swing can connect mid-recoil;
-    // a held saw, drill or spray still counts only once per gesture.
+    // a held saw, drill or spray counts once per opponent per gesture.
     canHit:hit=>!!(p.life&&indoors()&&(hit.opponent==='santa'?s.hp&&s.mode!=='flee':p.hp)),get lost(){return !p.life},
     status:()=>({...p,mode:p.life?p.mode:'lost',santa:box.status(),drop:!!p.drop,armed:knife.visible,weapon:set.weapon(p),guard:gait.guard,
       swing:{index:p.swings,damage:attacks[p.attack].damage,contact:p.contact},

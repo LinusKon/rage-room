@@ -1,4 +1,5 @@
-import { bead, box, cord, finish, grid, join, swatch, turn } from './craft.js'
+import { bead, cord, finish, grid, join, swatch, turn } from './craft.js'
+import { cockade, satin } from './satin.js'
 import { carton, wrapping } from './boxboard.js'
 import { crystal, place, spun } from './salon-forms.js'
 import { silverFir } from './salon-fir.js'
@@ -8,8 +9,8 @@ const x = -1.23, z = 3.56
 const bulb = (at, size) => ({ at, size, color: 0xffcd78, group: 'salonTree' })
 
 // The parcel print repeats the long four-pointed rays of the finial.
-function parcels(add, brass) {
-  const paper = wrapping('stars', 0xffffff, 0xac9169)
+function parcels(add) {
+  const paper = wrapping('stars', 0xffffff, 0xac9169), silk = satin()
   paper.roughness = .39
   paper.metalness = .12
   const boxes = [
@@ -27,25 +28,10 @@ function parcels(add, brass) {
     const put = place(add, x + u, z + v, angle)
     const id = put(`salon-gift-${i}`, 'gift', 'Star print hatbox', 'slab', .32, paper,
       carton(w, d, 0, h - .04, false, 20 + i, color))
-    const lid = put(`salon-lid-${i}`, 'lid', 'Star print lid', id, .09, paper,
-      carton(w + .008, d + .008, h - .04, h, true, 20 + i, color))
-    const satin = [box([0, h + .002, 0], [.038, .004, d + .014], ribbon),
-      box([0, h + .005, 0], [w + .014, .004, .038], ribbon)]
-    for (const sign of [-1, 1]) {
-      satin.push(box([sign * (w / 2 + .005), h / 2 + .004, 0], [.004, h + .008, .038], ribbon),
-        box([0, h / 2 + .002, sign * (d / 2 + .005)], [.038, h + .004, .004], ribbon))
-    }
-    for (let loop = 0; loop < 8; loop++) {
-      const a = loop * turn / 8 + .22, r = (loop % 2 ? .40 : .29) * Math.min(w, d)
-      satin.push(grid(12, 2, (j, k) => {
-        const t = turn * j / 12, s = r * (.5 - .5 * Math.cos(t)), q = (k - 1) * .019
-        return [[s * Math.cos(a) - q * Math.sin(a), h + .035 + .27 * s + .021 * Math.sin(t) + q * Math.cos(t),
-          s * Math.sin(a) + q * Math.cos(a)], k === 1 ? ribbon : straw]
-      }))
-    }
-    satin.push(bead([0, h + .038, 0], [.029, .032, .028], ribbon))
-    const cuts = [join(satin[0], satin[3], satin[5]), join(satin[1], satin[2], satin[4]), join(...satin.slice(6))]
-    put(`salon-bow-${i}`, 'bow', 'Double satin cockade', lid, .035, brass, { geometry: join(...cuts), cuts })
+    const top = carton(w + .008, d + .008, h - .04, h, true, 20 + i, color)
+    top.geometry.userData.cover = { w: w + .008, d: d + .008, yaw: angle }
+    const lid = put(`salon-lid-${i}`, 'lid', 'Star print lid', id, .09, paper, top)
+    put(`salon-bow-${i}`, 'bow', 'Double satin cockade', lid, .035, silk, cockade(w, d, h, ribbon))
   })
 }
 
@@ -168,5 +154,5 @@ export function holidayMobile(add, { brass, wood, lamp }) {
     pearls(put, tier, row, brass, lamp)
   }
   finial(put, parent, brass, lamp)
-  parcels(add, brass)
+  parcels(add)
 }
