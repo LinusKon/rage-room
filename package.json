@@ -1,6 +1,6 @@
 {
   "name": "rage-room",
-  "version": "0.6.1",
+  "version": "0.6.2",
   "description": "A first-person destruction sandbox for the browser.",
   "private": true,
   "type": "module",

@@ -72,6 +72,7 @@ jobs:
           }
           rebuild 0.5.4 8c63098d48d05f28be94cb1a8394929517255ede
           rebuild 0.5.5 43f2b02ecef45c346168258864b655dcf7675c8e
+          rebuild 0.6.1 032f32bbd41cd0382b846fe362c5a9ee3418e560
           rebuild 0.6.0 b56489a9c8db2c08070ace9d32968051bac22127 christmas-v1
           rebuild 0.5.7 8ec0e5c93f50d0dd766f60ee0bcf88d0756bb283
           rebuild 0.5.6 af95443a1f38bc469c707ffa02235019b86767e7

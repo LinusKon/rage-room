@@ -17,6 +17,7 @@ import { createSwing } from '../render/swing.js';
 import { createToolWheel } from './tool-wheel.js';
 import { spraySample, deposit } from '../materials/spray.js';
 import { createCan } from '../materials/spray-kit.js';
+import {steadyFirBar} from '../christmas/fir-contact.js';
 import { advanceContact } from '../physics/tool-contact.js';
 import { buildRoom } from './room.js';
 import { contactLighting } from '../render/contact.js';
@@ -552,6 +553,7 @@ export async function play(data, { qa, audio, pause, startup }) {
       return;
     }
     audio.motor(tool, true);
+    steadyFirBar(held,hit,tool,room.parts);
     advanceContact(held, hit, tool);
     strike(hit);
     if(!held)return;
@@ -882,7 +884,7 @@ export async function play(data, { qa, audio, pause, startup }) {
       wake();
       return;
     }
-    if(duel?.lost)input.fall(dt);else input.step(dt);
+    if(duel?.lost)input.fall(dt);else input.step(dt,at);
     if(duel){
       // landing.floor returns NaN off the flights, e.g. beside the open
       // lower door. There the listener has a height but no tread below it.

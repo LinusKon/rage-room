@@ -18,6 +18,8 @@ The menu plays a 3.6 MB tour of the painted apartment. With reduced motion or so
 
 Use the candy cane (1) to tip a candle by the tree. When the room catches fire, open the green front door with E, take the stairs and knock once on 5B. Watch the loading indicator. Bruno opens the door when the apartment is ready. Break through the side of the hot tub to send water through the ceiling and put out the fire downstairs. Face the attacker and hold B or right-click to block. Sidestep the kick, then counter. Look at Santa on the sofa and press B to box or E to let him go. On a touchscreen, tap Door, Knock, Box or Let go. Hold Block. Undo works on both floors, including the fire, the leak, the fight and the knock. Dialogue is always in English.
 
+Hit a branch or trunk with the mallet (2) to topple any of the three trees. Hold the chainsaw (4) against the fallen trunk to cut it again. Upstairs, pull a coat off its hanger with the crowbar (3), or aim the mallet at the brass ring above the dinner table. Undo restores the chandelier and everything it crushed.
+
 The TV fireplace is adapted from [Kaminfeuer by Larvis](https://commons.wikimedia.org/wiki/File:Kaminfeuer.webm). Both the loop and its brightness track are licensed under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/). The Christmas pack includes the credits and rights for its other media.
 
 ## Controls

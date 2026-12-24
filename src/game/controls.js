@@ -66,7 +66,17 @@ export function controls({
   const live=()=>active()&&!room.duel?.lost;
   const rear = room.rear;
   const entry=room.duel&&room.parts.find(p=>p?.role==='entryDoor')?.center.clone();
-  let guard,heat;
+  let guard,heat,walkSince=-Infinity,strafeSince=-Infinity,yawSince=-Infinity,pitchSince=-Infinity;
+  // rAF and input edges share a clock. A new axis must neither inherit
+  // the preceding stride nor cancel an axis the player is still holding.
+  function direction(e){
+    switch(e.code){
+      case 'KeyW': case 'KeyS': walkSince=e.timeStamp;break;
+      case 'KeyA': case 'KeyD': strafeSince=e.timeStamp;break;
+      case 'ArrowRight': case 'ArrowLeft': yawSince=e.timeStamp;break;
+      case 'ArrowUp': case 'ArrowDown': pitchSince=e.timeStamp;break;
+    }
+  }
   const start = new T.Vector3().setFromMatrixPosition(room.bindPose);
   const heading = new T.Euler().setFromRotationMatrix(room.bindPose, 'YXZ');
   const keys = new Set(),
@@ -140,8 +150,12 @@ export function controls({
     const scale = Math.max(Math.hypot(x, y), stick.limit);
     // Suppress thumb wobble about the forward axis, including travel
     // outside the pad under pointer capture. Preserve a deliberate diagonal.
-    stick.side = Math.abs(x)>Math.max(4,Math.abs(y)*.18) ? x / scale : 0;
-    stick.forward = Math.abs(y)>Math.max(4,Math.abs(x)*.18) ? -y / scale : 0;
+    const side=Math.abs(x)>Math.max(4,Math.abs(y)*.18)?x/scale:0;
+    if(side&&side*stick.side<=0)strafeSince=e.timeStamp;
+    stick.side=side;
+    const forward=Math.abs(y)>Math.max(4,Math.abs(x)*.18)?-y/scale:0;
+    if(forward&&forward*stick.forward<=0)walkSince=e.timeStamp;
+    stick.forward=forward;
     pad.firstElementChild.style.transform = `translate(${stick.side * stick.limit}px,${-stick.forward * stick.limit}px)`;
   }
   if (pad) {
@@ -152,7 +166,7 @@ export function controls({
         id: e.pointerId,
         x: rect.left + rect.width / 2,
         y: rect.top + rect.height / 2,
-        limit: rect.width * 0.3,
+        limit: rect.width * 0.3, side:0, forward:0,
       };
       keys.delete('KeyW');keys.delete('KeyA');keys.delete('KeyS');keys.delete('KeyD');
       pad.setPointerCapture(e.pointerId);
@@ -421,6 +435,7 @@ export function controls({
     if (!movement.has(e.code)||room.duel?.lost) return false;
     if (!e.repeat) {
       if(stick&&e.code.startsWith('Key'))releaseStick();
+      if(!keys.has(e.code))direction(e);
       keys.add(e.code);
     }
     return true;
@@ -500,7 +515,7 @@ export function controls({
     recoil = 1;
     tilt = [0.013, -0.012, 0.004, -0.018][variant];
   }
-  function step(dt) {
+  function step(dt,at=Infinity) {
     if (!dt || !live()) return;
     const burn=room.duel?.burn,level=feet.y-start.y;
     gait.heat=0;heat=null;
@@ -527,9 +542,15 @@ export function controls({
       return;
     const yaw = Number(keys.has('ArrowRight')) - Number(keys.has('ArrowLeft'));
     const pitch = Number(keys.has('ArrowDown')) - Number(keys.has('ArrowUp'));
-    if (yaw || pitch) turn(yaw * dt * 1.68, pitch * dt * 1.38);
-    const forward = Number(keys.has('KeyW')) - Number(keys.has('KeyS')) + (stick?.forward ?? 0);
-    const side = Number(keys.has('KeyD')) - Number(keys.has('KeyA')) + (stick?.side ?? 0);
+    if(yaw||pitch)turn(yaw*clamp((at-yawSince)*.001,0,dt)*1.68,
+      pitch*clamp((at-pitchSince)*.001,0,dt)*1.38);
+    let forward = Number(keys.has('KeyW')) - Number(keys.has('KeyS')) + (stick?.forward ?? 0);
+    let side=Number(keys.has('KeyD'))-Number(keys.has('KeyA'))+(stick?.side??0);
+    const walk=forward?clamp((at-walkSince)*.001,0,dt):0;
+    const strafe=side?clamp((at-strafeSince)*.001,0,dt):0;
+    const held=Math.max(walk,strafe);
+    if(walk<held)forward*=walk/held;
+    if(strafe<held)side*=strafe/held;
     const sin = Math.sin(look.y),
       cos = Math.cos(look.y);
     const sprint = keys.has('ShiftLeft') || keys.has('ShiftRight');
@@ -544,8 +565,7 @@ export function controls({
       const ax = (side * cos - forward * sin) * speed,
         az = (-forward * cos - side * sin) * speed;
       const keep = clamp((ax * velocity.x + az * velocity.y) / (ax * ax + az * az), 0, 1);
-      const w = 1 - Math.exp(-24 * dt),
-        stride = dt + ((keep - 1) * w) / 24;
+      const w=1-Math.exp(-24*held),stride=held+((keep-1)*w)/24;
       velocity.set(ax, az).multiplyScalar(keep + (1 - keep) * w);
       gather(x0, z0, radius + Math.hypot(ax, az) * stride);
       const rest = advance(ax * stride, az * stride);
@@ -782,7 +802,7 @@ export function controls({
   window.addEventListener(
     'keyup',
     (e) => {
-      keys.delete(e.code);
+      if(keys.delete(e.code))direction(e);
     if(e.code==='KeyB')room.duel?.block('key',false);
       if (e.code === 'Enter') stop('Enter');
       if (e.code === 'KeyE') room.textiles?.drapes.release();

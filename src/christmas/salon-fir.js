@@ -36,15 +36,26 @@ function trunk(bottom, top) {
   return join(skin, face(ends[0].reverse(), 0xc2925d, [0, 2]), face(ends[1], 0xe4ba80, [0, 2]))
 }
 
-function shootEnd(base, angle, reach, lift) {
+function shootEnd(base, angle, reach, lift, clearance) {
   const end = new Vector3(base.x + Math.cos(angle) * reach, base.y + lift, base.z + Math.sin(angle) * reach)
   // Shorten the growth on the window side, leaving room for free needles.
   if (end.x < -.99) end.lerp(base, (end.x + .99) / (end.x - base.x))
+  if (clearance) {
+    // The shorter tree fits between the parcels and the kitchen table.
+    // Bend the shoots themselves rather than clipping finished needles.
+    end.y = Math.max(end.y, clearance)
+    const reach = Math.hypot(end.x, end.z)
+    const radius = end.x < -.09 && end.z > 0 ? .887 : .958
+    if (reach > radius) {
+      end.x *= radius / reach
+      end.z *= radius / reach
+    }
+  }
   return end
 }
 
-function limbSkin({ base, tip, angle, level }, glass, random) {
-  const stock = new Stock(), length = base.distanceTo(tip), age = 1 - level
+function grow(stock, { base, tip, angle, level }, glass, random, clearance) {
+  const length = base.distanceTo(tip), age = 1 - level
   const sideways = new Vector3(-Math.sin(angle), 0, Math.cos(angle))
   const bend = length * (random() - .5) * .26, sag = length * (.058 + .096 * random())
   const path = [base]
@@ -64,7 +75,7 @@ function limbSkin({ base, tip, angle, level }, glass, random) {
 
   const tint = new Color().setRGB(.64 + random() * .26, .52 + random() * .21, .97 + random() * .48)
   function comb(root, bearing, reach, lift, exposure) {
-    const end = shootEnd(root, bearing, reach, lift)
+    const end = shootEnd(root, bearing, reach, lift, clearance)
     const width = root === tip ? .019 : .027 + .014 * random()
     if (root.distanceToSquared(end) < .002 || obstructed(root, end, glass, width + .001)) return
     spray(stock, random, root, end, width, tint, exposure)
@@ -80,7 +91,7 @@ function limbSkin({ base, tip, angle, level }, glass, random) {
     const reach = Math.min(.18 + .15 * random(), length * (1.02 - .78 * t)) * (leader ? .53 : 1)
     const start = along(path, t)
     const fall = leader ? .07 + random() * .077 : reach * (.31 * level - drape * random())
-    const end = shootEnd(start, bearing, reach, fall)
+    const end = shootEnd(start, bearing, reach, fall, clearance)
     const joint = start.clone().lerp(end, .5)
     joint.y -= reach * (.07 + .13 * random())
     if (obstructed(start, joint, glass, .006) || obstructed(joint, end, glass, .004)) continue
@@ -102,11 +113,12 @@ function limbSkin({ base, tip, angle, level }, glass, random) {
       .074 + .065 * random(), 1.07)
   }
   comb(tip, angle, .049 + .058 * random(), .035 + .067 * level + .033 * random(), 1.23)
-  return stock.geometry()
 }
 
+const needles = () => finish(.69, 0, { map: needleAtlas(), alphaTest: .37 })
+
 export function silverFir(put, foot, wood) {
-  const foliage = finish(.69, 0, { map: needleAtlas(), alphaTest: .37 })
+  const foliage = needles()
   const rind = wood.clone()
   rind.roughness = .91
   rind.metalness = 0
@@ -147,9 +159,139 @@ export function silverFir(put, foot, wood) {
     bottom = top
     for (const limb of limbs) {
       const nearby = glass.filter(({ at }) => Math.abs(at.y - limb.base.y) < .72)
+      const stock = new Stock()
+      grow(stock, limb, nearby, growth)
       put(limb.key, 'bough', 'Silver fir bough', parent, .081 + .21 * limb.base.distanceTo(limb.tip),
-        foliage, limbSkin(limb, nearby, growth))
+        foliage, stock.geometry())
     }
   }
   return { parent, tiers }
+}
+
+// The two shorter specimens have different pots, but share the same
+// proportions. Normalise all branch sockets and keep the trunk continuous.
+function nursery(bottom, top, width, x = 0, z = 0) {
+  const height = (top - bottom) / (3.05 - .381)
+  const localY = y => .381 + (y - bottom) / height
+  const local = p => new Vector3((p.x - x) / width, localY(p.y), (p.z - z) / width)
+  const plant = g => g.scale(width, height, width).translate(x, bottom - .381 * height, z)
+  return { height, localY, local, plant }
+}
+
+// In the costume room every third of a tier supports a glass drop and
+// shares one woody collar. Grow past the cable, leaving the exact hanging
+// points clear for the foil balls and the lights threaded between them.
+export function wardrobeFir(put, parent) {
+  const width = .65, { localY, local, plant } = nursery(.33, 2.055, width)
+  const rind = finish(.91), foliage = needles(), random = createRng(241225)
+  const rows = [], tiers = [], glass = []
+  for (let i = 0; i < 5; i++) {
+    const y = .33 + i * .345, r = .565 - .081 * i, n = 15 - 2 * i
+    const hooks = []
+    for (let j = 0; j < 3; j++) {
+      const angle = turn * (Math.round(j * n / 3) + .5) / n + i * .49
+      const tip = local(new Vector3((r - .034) * Math.sin(angle), y + .137, (r - .034) * Math.cos(angle)))
+      hooks.push({ tip, angle: Math.PI / 2 - angle })
+      glass.push({ at: tip.clone().setY(localY(y + .045)), radius: .055 / width })
+    }
+    tiers.push({ y, r, n, hooks })
+  }
+  for (const [i, { y, r, n, hooks }] of tiers.entries()) {
+    parent = put(`santa-stem-${i}`, 'trunk', 'Silver fir trunk', parent, 1.17, rind,
+      plant(trunk(localY(y), localY(y + .345))))
+    const row = []
+    for (const [j, hook] of hooks.entries()) {
+      const stock = new Stock(), level = i / 4
+      const base = axis(localY(y + .235 - .084 * level + .056 * (random() - .5)))
+      grow(stock, { ...hook, base, level }, glass, random)
+      // Alternate a second flush of shorter, rising leaders between
+      // the weighted ones to hide the cable without obscuring the foil.
+      const count = Math.ceil(n / 3) + 3
+      for (let k = 1; k <= count; k++) {
+        const angle = hook.angle - turn / 3 * (k - .5) / count
+        const rise = k % 2
+        const span = r / width * (rise ? .51 + .35 * random() : .81 + .24 * random())
+        const bud = y + (rise ? .331 + .142 * random() : .082 + .099 * random())
+        const tip = new Vector3(Math.cos(angle) * span, localY(bud), Math.sin(angle) * span)
+        while (obstructed(base, tip, glass, .017)) tip.lerp(base, .11)
+        grow(stock, { base, tip, angle, level }, glass, random)
+      }
+      row.push(put(`santa-tree-${i}-${j}`, 'bough', 'Silver fir bough', parent,
+        .62 - i * .076, foliage, plant(stock.geometry())))
+    }
+    rows.push(row)
+  }
+  return { parent, rows }
+}
+
+// 4A has a lower ceiling and a narrow recess for the skirt. Grow the same
+// fluted leader, drooping side shoots and curled needles in nursery space;
+// the hooks, strings, parcels and candle clearances stay in apartment space.
+export function compactFir(add, center) {
+  const cuts = [.113, .74, 1.49, 2.14], width = .65
+  const { height, localY, local, plant } = nursery(cuts[0], cuts[3], width, center.x, center.z)
+  const rind = finish(.91), foliage = needles()
+  for (let i = 0; i < 3; i++) {
+    add({ key: `fir-bark${i}`, type: 'trunk', parent: i ? `fir-bark${i - 1}` : 'fir-stand',
+      kind: 'wood', label: 'Silver fir trunk', mass: [2.1, 1.28, .54][i], material: rind,
+      geometry: plant(trunk(localY(cuts[i]), localY(cuts[i + 1]))) })
+  }
+
+  // Preserve every original hook and pick slot. In the small room a triad
+  // of leaders shares one collar and comes away on the same impact.
+  let state = 1720257611
+  const random = () => ((state = (Math.imul(state, 1664525) + 1013904223) >>> 0) / 4294967296)
+  const rows = [], ornaments = [], sectors = new Map(), growth = createRng(231219)
+  const layout = [
+    [10, .55, -.18, [0, 2, 5, 8]], [10, .56, .41, [0, 2, 8]],
+    [9, .536, -.05, [0, 1, 3, 6]], [9, .514, .29, [1, 5, 7]],
+    [9, .47, -.32, [0, 1, 3, 7]], [8, .452, .04, [0, 2, 7]],
+    [8, .412, -.28, [0, 2, 4, 6]], [8, .363, .48, [0, 2, 6]],
+    [7, .34, .02, [0, 1, 5]], [7, .304, .63, [1, 4]],
+    [6, .254, -.45, [0, 1, 3]], [5, .211, .2, [1, 4]],
+    [5, .16, .08, [0]], [4, .112, .62, []],
+  ]
+  for (const [row, [n, reach, phase, hooks]] of layout.entries()) {
+    const level = row / (layout.length - 1), limbs = []
+    for (let i = 0; i < n; i++) {
+      const angle = phase + (i + .26 * (random() - .5)) * turn / n
+      const ball = hooks.includes(i), length = Math.min(.59, reach * (.81 + .19 * random()) + (ball ? .049 : 0))
+      const y = .557 + .111 * row + .037 * (random() - .5)
+      const end = new Vector3(center.x + Math.cos(angle) * length, y, center.z + Math.sin(angle) * length)
+      end.y += -.068 + .154 * level + .068 * (random() - .5)
+      const key = `fir-${row}-${Math.floor(i / 3)}`
+      if (!sectors.has(key)) sectors.set(key, [])
+      const section = sectors.get(key)
+      const limb = { base: section[0]?.base ?? axis(localY(y)), end, angle, level, key }
+      section.push(limb)
+      limbs.push(limb)
+      if (ball) {
+        const radius = (.042 + .014 * random()) * (1 - .27 * level)
+        const at = end.clone()
+        at.y = Math.max(.329 + radius, end.y - radius - .035 - .041 * random())
+        ornaments.push({ at, radius, limb })
+      } else if (row % 2) {
+        end.lerp(new Vector3(center.x, y, center.z), .04 + .36 * growth())
+        end.y += .092 * (growth() - .52)
+      }
+    }
+    rows.push(limbs)
+  }
+  const glass = ornaments.map(({ at, radius, limb }) => ({ at: local(at), radius: radius / width, limb }))
+  for (const [key, section] of sectors) {
+    const stock = new Stock(), y = section[0].base.y
+    const nearby = glass.filter(o => Math.abs(o.at.y - y) < .72)
+    for (const limb of section) {
+      const tip = local(limb.end)
+      if (!nearby.some(o => o.limb === limb)) {
+        while (obstructed(limb.base, tip, nearby, .023)) tip.lerp(limb.base, .09)
+        limb.end.set(center.x + tip.x * width, cuts[0] + (tip.y - .381) * height, center.z + tip.z * width)
+      }
+      grow(stock, { ...limb, tip }, nearby, growth, localY(.362))
+    }
+    const parent = y < localY(cuts[1]) ? 'fir-bark0' : y < localY(cuts[2]) ? 'fir-bark1' : 'fir-bark2'
+    add({ key, type: 'bough', kind: 'wood', parent, label: 'Silver fir bough',
+      geometry: plant(stock.geometry()), material: foliage, mass: .17 * section.length * (1.3 - section[0].level) })
+  }
+  return { rows, ornaments }
 }

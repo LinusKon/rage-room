@@ -1,6 +1,8 @@
 import { bead, box, cord, face, finish, fracture, grid, join, swatch, turn } from './craft.js'
-import { shade, spline, stroke } from './neighbour-sculpt.js'
+import { garment, shade, spline, stroke } from './neighbour-sculpt.js'
 import { crystal, place, spun } from './salon-forms.js'
+import { Color } from 'three'
+import { wardrobeFir } from './salon-fir.js'
 
 const gold=0xf9bf5b, bronze=0x985227, pearl=0xffecd2, lacquer=0x213339, garnet=0x9d1539, spruce=0x0d6951
 const {sin,cos,PI} = Math
@@ -100,52 +102,16 @@ function vanity(add,m) {
   put('santa-antlers','upholstery','Stand-in reindeer',top,.62,m.cloth,transform(wig,g=>g.translate(.037,.834,.319)))
 }
 
-// One enamel panel per flute. The gilt at the turned lip runs into the
-// spine; the smaller inlaid rays follow the two sides of the stamped fold.
-function enamel(u,v) {
-  const x=Math.abs(u-.5)
-  if(v<.14||v>.97)return [0x104645,1]
-  if(v<.19)return [v<.151||v>.181 ? gold : bronze,1]
-  const chevron=v-.52*x
-  const inlay=x<.009 || (x<.32 && chevron>.246 && chevron<.57 && (chevron-.246)%.078<.007)
-  if(inlay||v<.204||v>.226&&v<.233)return [gold,1]
-  return [0x208165,1.1-.54*x-.34*v]
-}
-
-// Both sides of each radial cut use the same folded edge.
-function firTier(y,r,n,tier) {
-  const skins=[],caps=[],steps=12,N=n*steps
-  const ring = (i,j) => {
-    const a=i*turn/N+tier*.49, t=i/steps%1, spike=1-Math.abs(2*t-1)
-    const fold=spike-.12*Math.cos(t*turn*3)
-    const edge=r*(.74+.26*spike)
-    const radius=[.022,edge,edge,r*(.45+.18*fold),.034][j]
-    const level=[.14,-.081*spike,.018-.081*spike,.175+.048*fold,.41][j]
-    return [radius*sin(a),y+level,radius*cos(a)]
-  }
-  const notch = (i,reverse)=>{
-    const points=Array.from({length:5},(_,j)=>ring(i,reverse ? 4-j : j))
-    const axis=Math.abs(points[1][0])>Math.abs(points[1][2])?0:2
-    return face(points,0x7f572a,[axis,1])
-  }
-  for(let k=0;k<3;k++) {
-    const lo=k*N/3, hi=(k+1)*N/3
-    skins.push(grid(hi-lo,5,(i,j) => [ring(i+lo,j%5),0xffffff,(i+lo)/steps,[.02,.14,.19,.58,.97,.99][j]]))
-    caps.push([notch(lo,false),notch(hi,true)])
-  }
-  return fracture(skins,caps)
-}
-
 function tree(add,m) {
-  const put=place(add,8.08,-3.614,-PI/2)
-  let parent = put('santa-planter','fitting','Champagne bucket tree stand','slab',8,m.brass,
+  const put=place(spec=>{
+    if(spec.type==='trunk'||spec.type==='bough')spec.kind='wood'
+    add(spec)
+  },8.08,-3.614,-PI/2)
+  const foot=put('santa-planter','fitting','Champagne bucket tree stand','slab',8,m.brass,
     spun([[.211,0],[.238,.031],[.213,.078],[.26,.292,gold,.017],[.276,.312],[.272,.342],[.061,.37]],gold,32))
-  for(let i=0;i<5;i++) {
+  const {parent,rows}=wardrobeFir(put,foot)
+  for(const [i,tier] of rows.entries()) {
     const y=.33+i*.345, r=.565-.081*i, n=15-i*2
-    const stem=put(`santa-stem-${i}`,'board','Fir column',parent,1.17,m.polish,
-      spun([[.053,y],[.054,y+.32],[.047,y+.351,gold]],bronze,10))
-    const tier=put(`santa-tree-${i}`,'fitting','Pleated evergreen',stem,1.7,m.fir,firTier(y+.18,r,n,i))
-    parent=stem
     const wire=[],beads=[],lights=[]
     for(let j=0;j<=2*n;j++) {
       const a=turn*(j+1)/(2*n)+i*.49
@@ -163,7 +129,7 @@ function tree(add,m) {
       const drop=crystal([[.01,-.154,gold],[.042,-.131],[.054,-.097],[.054,-.085,pearl],[.042,-.054],
         [.015,-.04,gold],[.013,-.021,gold],[.003,0,gold]],[garnet,gold,0x86c0cc][(j+i)%3],24,3)
       const move=g=>g.translate((r-.034)*sin(a),y+.137,(r-.034)*cos(a))
-      put(`santa-drop-${i}-${j}`,'vessel','Foil bauble',tier,.079,m.polish,transform(drop,move))
+      put(`santa-drop-${i}-${j}`,'vessel','Foil bauble',tier[j],.079,m.polish,transform(drop,move))
     }
   }
   const crown=[spun([[.044,2.03],[.041,2.28],[.014,2.39]],gold,10)]
@@ -193,37 +159,53 @@ function gifts(add,m) {
 }
 
 function costumes(add,m) {
-  const put=place(add,5.938,-5.873)
+  const cx=5.938, z=-5.873, put=place(add,cx,z), velvet=finish(.91)
   const uprights=sides.map(s=>put(`santa-rack-${s}`,'fitting','Wardrobe stand','slab',5,m.brass,
     join(spun([[.087,.078],[.075,.145],[.028,.206],[.021,2.21],[.04,2.229],[.023,2.267]],gold,12),
       box([0,.079,0],[.06,.067,.511],bronze),...sides.map(t=>bead([0,.049,t*.213],[.039,.049,.048],lacquer)))
       .translate(s*1.147,0,0)))
   const rail=put('santa-rail','fitting','Costume rail',uprights,4.13,m.brass,
     spun([[.021,-1.18],[.021,1.18]],gold,10).rotateZ(PI/2).translate(0,2.18,0))
-  const palette=[garnet,0x1e7361,0x571842,0xd01e32]
+  const palette=[garnet,0x1e7361,0x571842,0xd01e32], cream=new Color(pearl), braid=new Color(gold)
   for(let i=0;i<4;i++) {
     const x=(i-1.5)*.533, a=.55-.14*sin(i*2), hue=palette[i]
     const shift=g=>g.rotateY(a).translate(x,0,0)
-    const hook=put(`santa-hanger-${i}`,'board','Cedar hanger',rail,.24,m.polish,shift(join(
-      cord([[-.05,2.156,0],[-.047,2.205,0],[.003,2.212,0],[.031,2.172,0],[0,2.12,0],[0,2.013,0]],.007,gold),
-      cord([[-.259,1.902,0],[0,2.026,0],[.259,1.902,0]],.025,bronze))))
+    // The little brass hook and both cedar shoulders meet at a single joint.
+    const parts=[cord([[-.05,2.156,0],[-.047,2.205,0],[.003,2.212,0],[.031,2.172,0],[0,2.12,0],[0,2.013,0]],.007,gold),
+      ...sides.map(s=>cord([[0,2.026,0],[s*.121,1.989,0],[s*.259,1.902,0]],.025,bronze))]
+    const hook=put(`santa-hanger-${i}`,'board','Cedar hanger',rail,.24,m.polish,
+      transform({geometry:join(...parts),cuts:parts},shift))
     const bottom=.717+i%2*.186, jacket=[]
     for(const s of sides) {
-      jacket.push(stroke([[s*.076,1.28,.045,.029],[s*.196,1.49,.037,.061],[s*.263,1.81,.021,.068],
-        [s*.219,1.907,.008,.056]],hue,9),stroke([[s*.198,1.942,.039,.056],[s*.089,1.94,.098,.059],
-        [0,1.805,.086,.024]],i===2?gold:pearl,7),
-        stroke([[s*.084,1.292,.051,.052],[s*.131,1.368,.046,.068]],pearl,8),
-        stroke([[s*.1,1.313,.051,.055],[s*.113,1.333,.05,.062]],gold,9))
+      const sleeve=stroke([[s*.093,1.283,.092,.057],[s*.113,1.325,.086,.062],[s*.137,1.37,.073,.065],
+        [s*.196,1.49,.049,.061],[s*.263,1.81,.021,.068],[s*.219,1.907,.008,.056]],hue,12,5)
+      // One continuous surface from cuff to shoulder: no floating cuff rings
+      // when a bend compresses the sleeves against the front of the tunic.
+      const dye=sleeve.attributes.color
+      for(let row=0;row<10;row++)for(let k=0;k<=12;k++)
+        (row===3||row===4?braid:cream).toArray(dye.array,3*(row*13+k))
+      jacket.push(sleeve,stroke([[s*.198,1.942,.039,.056],[s*.089,1.94,.098,.059],
+        [0,1.805,.086,.024]],i===2?gold:pearl,10,4))
     }
-    for(let j=0;j<5;j++) jacket.push(bead([.041,1.73-.129*j,.082],[.018,.019,.021],gold))
-    const costume=splitAt([[bottom,.243,.105],[bottom+.06,.236,.103],[bottom+.084,.231,.101],[1.169,.188,.071],
-      [1.802,.218,.085],[1.911,.246,.077],[1.984,.119,.063],[2.004,.068,.048]],3,42,(angle,[y,w,d],u,v)=>{
-        const fold=cos(angle*9+3*y)
+    const pleat=(angle,y)=>cos(angle*9+3*y+.42*sin(y*7+i))+.18*sin(angle*15-2*y+i)
+    for(let j=0;j<5;j++) {
+      const y=1.73-.129*j
+      jacket.push(bead([.041,y,.088-.002*j+.022*pleat(.21,y)],[.016,.017,.012],gold,12))
+    }
+    // A continuous nap from shoulder to hem, with enough courses to roll a
+    // crease through the waist. Trim and buttons ride the same cloth cage.
+    const coat=garment([[bottom,.243,.105],[bottom+.059,.236,.103],[bottom+.104,.231,.101],
+      [(bottom+1.27)/2,.212,.089],[1.169,.188,.071],[1.308,.182,.073],[1.488,.193,.079],
+      [1.653,.208,.083],[1.802,.218,.085],[1.911,.246,.077],[1.977,.131,.063],[2.004,.068,.048]],
+      hue,54,(angle,[y,w,d],u,v)=>{
+        const fold=pleat(angle,y)
+        const trim=Math.abs(angle)<.115 || y<bottom+.061
         return [[w*sin(angle),y+.008*fold,(d+.022*fold)*cos(angle)],
-          Math.abs(angle)<.146 || y<bottom+.061 ? pearl : shade(hue,0x270e28,.34+.29*fold),u,v]
-      },jacket,0xc79a79)
-    put(`santa-spare-${i}`,'fabric',['Choir robe','Elf tunic','Magician’s cape','Spare red suit'][i],hook,2,m.cloth,
-      transform(costume,shift))
+          trim?pearl:shade(hue,0x270e28,.26-.22*fold),u,v]
+      },4)
+    const costume=shift(join(coat,...jacket))
+    costume.userData.garment={yaw:a,x:cx+x,z,bottom}
+    put(`santa-spare-${i}`,'fabric',['Choir robe','Elf tunic','Magician’s cape','Spare red suit'][i],hook,2,velvet,costume)
   }
   const trunk=put('santa-trunk','board','Touring trunk','slab',11,m.polish,
     join(box([0,.211,0],[1.041,.422,.489],0x60293a),box([0,.36,0],[1.058,.014,.502],gold),
@@ -256,7 +238,7 @@ function clock(add,m) {
 export function greenRoom(add) {
   const m = {polish:finish(.29,.13),brass:finish(.25,.53),cloth:finish(.88),
     lamp:finish(.27,.07,{emissive:0xffba73,emissiveIntensity:1.48}),
-    mirror:finish(.075,.97),fir:finish(.255,.52,{map:swatch(192,320,enamel)}),
+    mirror:finish(.075,.97),
     paper:finish(.49,.11,{map:swatch(128,128,(u,v)=>{
       const x=Math.abs(u*5%1-.5), y=Math.abs(v*5%1-.5)
       return [0xffffff,x*y<.014 && x+y<.38 ? .66 : 1]
