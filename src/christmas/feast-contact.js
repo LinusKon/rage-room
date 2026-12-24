@@ -227,21 +227,31 @@ export function feastContact({ room, chips, divide, kick }, strands) {
       room.refresh(); return true
     }
     if (!edible(type)) return false
+    if (key === 'feast-sauce') {
+      // The finite helping is replaced in after(), just like a broken drink.
+      // Never kick a rigid quarter of the jelly out of the bowl.
+      hit.food = type; hit.tissue = 'relish'; hit.bite = true
+      hit.broken = 1; hit.effect = 'Fruit crushed'
+      return true
+    }
     const bird = type === 'roast', at = hit.localPoint ?? hit.point
     const g = source.mesh.geometry, inherited = motion(source)
     const pastry = kind && pastryProfile(p, source, kind, tool)
-    const portioned = pastry ? pastry.portioned : !previous && p.cuts && (bird || meat(p) === 'garnish' || tool === 'mallet')
+    const portioned = pastry ? pastry.portioned : !previous && p.cuts &&
+      (bird || meat(p) === 'garnish' || tool === 'mallet' || tool === 'cane' || tool === 'pry')
     const target = portioned ? nearest(p.cuts, at) : g
     const tissue = target.userData.tissue ?? pastry?.tissue ?? { kind: meat(p), floor: p.box.min.y }
     hit.food = pastry ? 'cake' : type; hit.tissue = tissue.kind
     const joint = tool === 'pry' && tissue.joint && !g.userData.morsel
     const trim = tissue.kind === 'garnish'
     const small = source.size.length() < .036 || source.weight < .003
-    const exhausted = (p.shards?.length ?? 0) >= (bird ? 104 : pastry ? 48 : 24)
-    if (exhausted && pastry && !small && !source.loose) {
-      hit.effect = 'Edge chipped'; hit.bite = true; crumbs(p, hit)
-      return true
-    }
+    const exhausted = (p.shards?.length ?? 0) >= (bird ? 104 : 24)
+    // The roast has real load-bearing bones. A sponge or cooked vegetable
+    // has only the crumb between the cuts. Already detached servings are
+    // also the damage record, including across undo and secondary strikes.
+    const soft = !bird && !trim
+    const crush = soft && (tool === 'mallet' || exhausted || !inherited && previous &&
+      (tool === 'cane' || tool === 'pry' || p.shards.length >= (tool === 'drill' ? 3 : 2)))
     const free = new Set()
     function release(q) {
       if (free.has(q.mesh.geometry)) {
@@ -274,7 +284,8 @@ export function feastContact({ room, chips, divide, kick }, strands) {
       } else launch(source, hit, rng, tool, inherited)
     } else {
       const anchor = tool === 'pry' ? lip(target, at) : at
-      let scale = bird ? 1 : Math.min(1, .34 + source.size.length() * 2.1)
+      let scale = bird ? 1 : Math.min(1, .49 + source.size.length() * 2.5) *
+        (tool === 'cane' ? 2.05 : tool === 'mallet' ? 1.32 : 1.24)
       if (tissue.bone && (tool === 'mallet' || tool === 'cane')) {
         // A glancing blow onto an already exposed shaft takes a shaving;
         // it cannot drive the same crater as a hit to the soft breast.
@@ -284,7 +295,7 @@ export function feastContact({ room, chips, divide, kick }, strands) {
         scale *= Math.max(.37, Math.min(1, closest / (tool === 'mallet' ? .047 : .024)))
       }
       const blade = cutter(hit, source.mesh, anchor, scale)
-      const broad = !source.loose && (tool === 'mallet' || (bird || pastry) && (tool === 'saw' || tool === 'drill'))
+      const broad = !source.loose && (bird && tool === 'mallet' || (bird || pastry) && (tool === 'saw' || tool === 'drill'))
       function divideMeat(piece) {
         const cut = carve(piece, blade, piece.userData.tissue ?? tissue)
         if (!cut) return
@@ -297,17 +308,22 @@ export function feastContact({ room, chips, divide, kick }, strands) {
         const chunks = []
         for (const piece of p.cuts) {
           const split = (piece === target || broad) && divideMeat(piece)
-          if (split) chunks.push(...split)
-          else {
+          if (split) {
+            chunks.push(...split)
+            if (soft && (crush || tool === 'cane')) free.add(split[0])
+          } else {
             chunks.push(piece)
-            if (!bird && !pastry && piece === target) free.add(piece)
+            if (soft && (crush || piece === target)) free.add(piece)
           }
         }
         if (free.size) replace(0, chunks)
       } else {
         const leaves = p.shards
         const split = divideMeat(g)
-        if (split) replace(hit.shard ?? 0, split)
+        if (split) {
+          if (crush || soft && tool === 'cane' && source.size.length() < .16) free.add(split[0])
+          replace(hit.shard ?? 0, split)
+        }
         if (broad && leaves) for (const [slot, q] of leaves.entries()) {
           if (q.loose || q === previous) continue
           const more = divideMeat(q.mesh.geometry)
@@ -317,13 +333,15 @@ export function feastContact({ room, chips, divide, kick }, strands) {
       if (!free.size) {
         // A loose berry or the last thin ligament can fit under the whole
         // face of the tool. Do not free a carcass on a grazing contact.
-        if (!bird && !pastry || previous && source.size.length() < .088 || inherited) launch(source, hit, rng, tool, inherited)
+        if (soft || previous && source.size.length() < .088 || inherited) launch(source, hit, rng, tool, inherited)
         else hit.effect = 'Edge chipped'
       }
     }
     if (p.shards && !inherited) {
       const fall = q => launch(q, hit, rng, 'fall')
-      if (bird) {
+      if (crush) {
+        for (const q of p.shards) if (!q.loose) launch(q, hit, rng, tool)
+      } else if (bird) {
         if (joint) stretch(p, target, strands, rng)
         unsupported(p, fall)
       } else if (pastry?.layer || pastry?.pile) settleLayers(p, fall, pastry.pile)

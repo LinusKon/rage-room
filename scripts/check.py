@@ -876,6 +876,7 @@ def check(screenshot=None, previous=None):
     packed_parts = validate(site)
     if previous is not None:
         # Exact asset trees served with earlier menus, pinned to the revisions in pages.yml.
+        keep_cached_assets(site, previous / '0.6.1/dist', 'ded7543746504ef4f0ed552da42b4d1ab363120fdef7eae061c9e11fc8e4ad2b')
         keep_cached_assets(site, previous / '0.6.0/dist', '8c00d5dc35b4de8c9c5fbf2f102e6b8172a7419492322f84f2d581a872eded0e')
         keep_cached_assets(site, previous / '0.5.7/dist', 'ea90542d2d12f360819de44aca07a8d9b3974485997617dbc7b5e775571f3559')
         keep_cached_assets(site, previous / '0.5.6/dist', '0696efc41186b9fd0662e95bd87343839e8b33957a120935714ea4f7bc888376')

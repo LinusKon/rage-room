@@ -8,11 +8,14 @@ import {tableBearing} from './table-fracture.js';
 import {glassContact} from './glass-contact.js';
 import {seamContact} from './seam-contact.js';
 import {ribbonContact} from './ribbon-contact.js';
+import {wardrobeContact} from './wardrobe-contact.js';
+import {chandelierContact} from './chandelier-contact.js';
 import {firContact,firBearing} from './fir-contact.js';
 import {icingContact} from './icing-contact.js';
 import {placeSettings} from './place-settings.js';
 import {primeWood} from './wood-set.js';
 import {feastContact,feastGroups} from './feast-contact.js';
+import {feastSpill} from './feast-spill.js';
 import {fibres} from './feast-fibres.js';
 import {edibleCaps} from './pastry-contact.js';
 
@@ -184,7 +187,7 @@ function rugContact(p){
   };
 }
 
-export function holidayJoints(room,scene,divide,kick,chips,active){
+export function holidayJoints(room,scene,divide,kick,chips,active,ring){
   const joints=[],jackets=[],loads=[],ash=new Set();
   const spin=new T.Vector3();
   primeWood();
@@ -214,11 +217,13 @@ export function holidayJoints(room,scene,divide,kick,chips,active){
     return released;
   }
   const loft=loftFracture(room,divideLoft,launch,chips,retire);
-  const context={room,scene,chips,divide,kick,loseSupport};
+  const context={room,scene,chips,active,divide,kick,loseSupport,retire,ring};
   const settings=placeSettings(context),seam=seamContact(context),icing=icingContact(context);
   const strands=fibres(scene),dinner=feastContact(context,strands);
-  const fir=firContact(context);
-  const reactions={settings,seam,icing,ribbon:ribbonContact(context),glass:glassContact(context),strands,fir};
+  const fir=firContact(context),chandelier=chandelierContact(context);
+  const gravy=feastSpill(context),wardrobe=wardrobeContact(context);
+  const reactions={settings,seam,icing,ribbon:ribbonContact(context),glass:glassContact(context),
+    strands,fir,gravy,wardrobe,chandelier};
   const effects=Object.values(reactions);
   function register(parts){
     const base=joints.length,lower=loads.length,bath=jackets.length;
@@ -238,6 +243,7 @@ export function holidayJoints(room,scene,divide,kick,chips,active){
       else joints.push(joint);
       settings.register(p,parents);
       fir.register(p,parents);
+      wardrobe.register(p);
       if(p.stockKind==='bread')edibleCaps(p);
       if(!p.winter.loft&&p.winter.type==='produce'&&p.winter.key.startsWith('feast-'))dinner.register(p);
       if(parents.some(parent=>!parent.winter&&parent.role!=='entryDoor'))loads.push(joint);
@@ -272,6 +278,8 @@ export function holidayJoints(room,scene,divide,kick,chips,active){
         reactions.glass.settle(p);
         if(hit.broken>prior){
           changed.add(p);
+          wardrobe.release(p);
+          chandelier.release(p);
           if(!standing.length)settings.released(p);
         }
         continue;
@@ -365,7 +373,9 @@ export function holidayJoints(room,scene,divide,kick,chips,active){
     }
     if(loose)prune();
     const root=spent[0];
-    loseSupport({point:root.center,seed:root.index,nx:0,nz:0,broken:0},spent);
+    const burn={point:root.center,seed:root.index,nx:0,nz:0,broken:0};
+    loseSupport(burn,spent);
+    gravy.after(null,burn);
   }
   // Secondary releases belong to the original gesture. The host restores
   // Rapier and surviving leaves before rebuilding these short-lived details.
@@ -405,6 +415,8 @@ export function holidayJoints(room,scene,divide,kick,chips,active){
     const strong=hit.tool==='mallet'||hit.tool==='saw'||hit.tool==='drill'||hit.tool==='pry'||hit.landing;
     const whole=!p.loose,leaf=p.shards?.[hit.shard??0]??p;
     hit.broken=0;hit.scatter=0;
+    if(wardrobe.strike(p,hit,rng))return;
+    if(chandelier.strike(p,hit,rng))return;
     if(fir.strike(p,hit,rng))return;
     if(p.winter.loft){
       if((whole||p.shards)&&(type==='gift'||type==='lid'||type==='rug'))return loft.peel(p,hit,rng,firstCut);
@@ -437,7 +449,7 @@ export function holidayJoints(room,scene,divide,kick,chips,active){
     if(type==='cookie'||type==='wax')hit.spill={kind:type==='cookie'?'crumb':'shaving',origin:hit.point};
     room.refresh();
   }
-  function draw(){settings.draw();strands.draw();fir.draw()}
+  function draw(){settings.draw();strands.draw();fir.draw();chandelier.draw()}
   return {register,strike,after,step,draw,weave:seam.weave,slide,consume,restore,snapshot,status,
-    get awake(){return reactions.ribbon.awake}};
+    get awake(){return reactions.ribbon.awake||fir.awake||gravy.awake||wardrobe.awake||chandelier.awake}};
 }

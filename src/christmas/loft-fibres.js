@@ -316,7 +316,7 @@ function pairBanks(welts, banks) {
 
 export function fibreCuts({key, type, kind}, geometry) {
   // These are a flex, flowers, soap, wax, sweets or a brush, not sheets.
-  if (kind !== 'fabric' && kind !== 'paper' || type === 'festoon' ||
+  if (kind !== 'fabric' && kind !== 'paper' || type === 'festoon' || geometry.userData.garment ||
     /^(lobby-(flex|seal)|vanity-(suds|badger)|toast-crumb-|salon-foil-)/.test(key)) return
   let seed = 419
   for (let i = 0; i < key.length; i++) seed = Math.imul(seed ^ key.charCodeAt(i), 16777619)

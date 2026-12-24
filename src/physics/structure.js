@@ -1343,7 +1343,11 @@ function* assemble(scene, room, chips, audio, camera) {
     }
     room.refresh();
   }
-  const winter=parts.at(-1)?.winter?holidayJoints(room,scene,divide,kick,chips,active):null;
+  const winter=parts.at(-1)?.winter?holidayJoints(room,scene,divide,kick,chips,active,hit=>{
+    hit.pan=earPan(hit.point,camera,room.box);
+    chips.emit(hit,physicsTime);
+    audio?.impact(hit);
+  }):null;
   function strike(hit){
     contactStrike(hit);
     winter?.after(hit);
@@ -1376,7 +1380,7 @@ function* assemble(scene, room, chips, audio, camera) {
       return;
     }
     // A partial cut leaves swarf but cannot trip a mechanism or a circuit.
-    if (precise && !(hit.pressure >= motorThreshold(tool, p.kind, p.study))) {
+    if (precise && !(hit.pressure >= motorThreshold(tool, p.kind, p.study, p.role))) {
       hit.broken = 0;
       hit.scatter = saw ? 3 : 1;
       hit.effect = saw ? 'Kerf deepened' : 'Bore deepened';

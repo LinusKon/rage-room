@@ -30,14 +30,13 @@ export function edibleCaps(p) {
   }
 }
 
-// The hook can lift a portion along the baker's original knife line.
-// The mallet drives through several such portions. A point or blade instead
-// starts on the uninterrupted loaf: a drill must not open all radial seams.
+// The cane breaks off one serving, the hook lifts it cleanly, and a mallet
+// crushes the entire stack. A point or blade instead starts on the unbroken
+// loaf: the first drill core alone must not open all radial seams.
 export function pastryProfile(p, source, kind, tool) {
   const pile = p.winter.key === 'suite-mandarins'
   const layer = kind === 'opera' || kind === 'macaron'
-  const servings = kind === 'stollen' || kind === 'pudding' || kind === 'gateau'
-  const portioned = source === p && p.cuts && (pile || servings && tool === 'mallet' || tool === 'pry')
+  const portioned = source === p && p.cuts && (pile || tool === 'mallet' || tool === 'pry' || tool === 'cane' && !layer)
   const lift = tool === 'pry' && (portioned || p.cuts?.includes(source.mesh.geometry))
   const tissue = source.mesh.geometry.userData.tissue ?? { kind, floor: p.box.min.y, center: p.center, pastry: true }
   if (layer && tissue.filling == null)

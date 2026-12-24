@@ -1,7 +1,7 @@
 import { Vector3 } from 'three'
 import { createRng } from '../util/rng.js'
 import { bead, box, cord, face, finish, fracture, grid, join, swatch, turn } from './craft.js'
-import { spun } from './salon-forms.js'
+import { compound, spun } from './salon-forms.js'
 import { velvetPile } from './penthouse-surfaces.js'
 import { antipasti } from './antipasti.js'
 import { slab } from './table-stock.js'
@@ -351,8 +351,12 @@ function chandelier({ part, turned, loose, metal, gold, bronze, glass, light }) 
     turned(1, 3.569, mid, gold, [[.066, 0], [.077, .013], [.13, .03, bronze], [.218, .063], [.223, .081], [.208, .111]], 36))
   const cage = [turned(1, 2.193, mid, gold, [[.036, 0], [.048, .026], [.021, .046], [.019, 1.38]], 16)]
   const tiers = [[.985, .491, 2.823, 48], [.716, .354, 2.506, 36], [.396, .211, 2.227, 24]]
+  // The rod and three pairs of braces bear the load. A single enclosing
+  // box would flatten the entire table before a drop touched it.
+  const bearings = [{ cylinder:[.683, .028], at:[1, 2.876, mid] }]
   const bulbs = []
   for (const [level, [rx, rz, y]] of tiers.entries()) {
+    bearings.push({ box:[rx,.018,.018], at:[1,y,mid] }, { box:[.018,.018,rz], at:[1,y,mid] })
     const oval = Array.from({ length:49 }, (_, i) => [1 + rx * cos(i * turn / 48), y, mid - rz * sin(i * turn / 48)])
     cage.push(cord(oval, .019, gold, 64, 8))
     const count = 6 - 2 * level
@@ -372,7 +376,8 @@ function chandelier({ part, turned, loose, metal, gold, bronze, glass, light }) 
     cage.push(cord([[1 + .12 * cos(a), 3.63, mid - .09 * sin(a)],
       [1 + .985 * cos(a), 2.823, mid - .491 * sin(a)]], .006, gold, 1))
   }
-  const frame = part('chandelier', rose, 'Three-tier brass pendant', 'metal', 'fitting', metal, 12, join(...cage))
+  const frame = part('chandelier', rose, 'Three-tier brass pendant', 'metal', 'fitting', metal, 12,
+    compound(join(...cage), bearings))
   for (const [level, [rx, rz, y, n]] of tiers.entries()) {
     for (let arc = 0; arc < n; arc += 6) {
       const drops = []

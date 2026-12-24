@@ -1,6 +1,7 @@
 // The input loop and the solver must agree on the first load-bearing tick.
 // A hard surface takes longer, but the chain never idles against it.
-export function motorThreshold(tool, kind, study) {
+export function motorThreshold(tool, kind, study, role) {
+  if(role==='winter-carving'||role==='winter-produce'||role==='winter-cookie')return tool==='saw'?1:2;
   if (tool === 'saw') {
     if (kind === 'metal') return 5;
     if (kind === 'ceramic') return 4;
@@ -23,7 +24,7 @@ export function advanceContact(state, hit, tool) {
   ) {
     state.last = hit;
     state.pressure = 0;
-    state.threshold = motorThreshold(tool, hit.kind, hit.study);
+    state.threshold = motorThreshold(tool, hit.kind, hit.study, hit.role);
   }
   hit.pressure = ++state.pressure;
   hit.scoring = hit.pressure < state.threshold;

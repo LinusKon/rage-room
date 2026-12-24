@@ -212,7 +212,7 @@ export function createPicker(room, camera, regions) {
       result.unmapped = !mapped;
       if (p.shards) result.shard = object.userData.shard;
       if (!mapped) {
-        if (p.weave) {
+        if(p.weave||object.geometry.userData.garment){
           // Pick the displaced face, but keep damage anchored to its original yarn.
           const { a, b, c } = contact.face,
             { fibreRest, normal } = object.geometry.attributes;

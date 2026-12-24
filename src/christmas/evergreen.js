@@ -4,7 +4,8 @@ import {
 } from 'three';
 import {mergeGeometries} from 'three/addons/utils/BufferGeometryUtils.js';
 import {createRng} from '../util/rng.js';
-import {crown, pipe, Stock} from './needles.js';
+import {pipe, Stock} from './needles.js';
+import {compactFir} from './salon-fir.js';
 import {swatch} from './craft.js';
 
 const tau = Math.PI * 2, up = new Vector3(0, 1, 0), center = new Vector3(-1.43, 0, 4.635);
@@ -13,7 +14,7 @@ const cord = new Color(0x263d31), green = new Color(0x215345), white = new Color
 const finish = (roughness, metalness, extra) => new MeshStandardMaterial({vertexColors: true, roughness, metalness, ...extra});
 const above = (p, y) => p.clone().addScaledVector(up, y);
 
-function standAndTrunk(add, random, metal) {
+function stand(add, metal) {
   const base = new Stock();
   const heights = [0, .009, .016, .022, .031, .042, .059, .094, .097, .109, .113];
   pipe(base, heights.map(y => above(center, y)), [.168, .174, .173, .165, .161, .098, .082, .077, .081, .081, .077], 36,
@@ -26,40 +27,6 @@ function standAndTrunk(add, random, metal) {
   }
   add({key: 'fir-stand', type: 'stand', parent: 585, kind: 'metal', label: 'Cast iron tree stand',
     mass: 4.6, material: metal, geometry: base.geometry()});
-
-  const bark = finish(.94, 0), cut = [.113, .74, 1.49, 2.14];
-  const brown = new Color(0x4e3327), tan = new Color(0xa97b54);
-  const ridges = Array.from({length: 32}, () => random());
-  for (let part = 0; part < 3; part++) {
-    const s = new Stock(), rings = 16;
-    for (let j = 0; j <= rings; j++) {
-      const y = cut[part] + (cut[part + 1] - cut[part]) * j / rings;
-      const r = .049 - .0176 * y + .009 * Math.exp(-9 * (y - cut[0]));
-      for (let k = 0; k < ridges.length; k++) {
-        const a = tau * k / ridges.length + .09 * Math.sin(5 * y + k / 6);
-        const n = new Vector3(Math.cos(a), 0, Math.sin(a));
-        const relief = ridges[k] + .14 * Math.sin(y * 22 + k * 3);
-        const p = above(center, y).addScaledVector(n, r * (.93 + .15 * relief));
-        const slope = ridges[(k + 31) % 32] - ridges[(k + 1) % 32];
-        const c = brown.clone().lerp(tan, .73 * relief + .21 * random());
-        const v = s.vertex(p, n.applyAxisAngle(up, -.46 * slope), c, k / 32, y);
-        if (j) {
-          const next = k === 31 ? v - 31 : v + 1;
-          s.quad(v - 32, v, next, next - 32);
-        }
-      }
-    }
-    for (const top of [false, true]) {
-      const y = cut[part + Number(top)], first = top ? rings * 32 : 0;
-      const v = s.vertex(above(center, y), new Vector3(0, top ? 1 : -1, 0), tan);
-      for (let k = 0; k < 32; k++) {
-        const a = first + k, b = first + (k + 1) % 32;
-        s.indices.push(v, top ? b : a, top ? a : b);
-      }
-    }
-    add({key: `fir-bark${part}`, type: 'trunk', parent: part ? `fir-bark${part - 1}` : 'fir-stand',
-      kind: 'wood', label: 'Fir trunk', mass: [2.1, 1.28, .54][part], material: bark, geometry: s.geometry()});
-  }
 }
 
 // Folded brass: convex ridges on the five rays, recessed valley folds, and
@@ -383,14 +350,9 @@ function lights(add, rows, ornaments, random, metal) {
 }
 
 export function evergreen(add) {
-  let state = 141219;
-  const random = () => ((state = (Math.imul(state, 1664525) + 1013904223) >>> 0) / 4294967296);
   const metal = finish(.29, .68);
-  standAndTrunk(add, random, metal);
-  // Keep the original hanging points, independent of detail on the bark,
-  // sprays and glass. The flex has its own drape and socket sequence.
-  state = 1720257611;
-  const {rows, ornaments} = crown(add, center, random);
+  stand(add, metal);
+  const {rows, ornaments} = compactFir(add, center);
   baubles(add, ornaments, createRng(1959), metal);
   topper(add, metal);
   lights(add, rows, ornaments, createRng(62141), metal);

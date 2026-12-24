@@ -24,10 +24,11 @@ export function cutter(hit, mesh, at, scale = 1) {
     axis.copy(kerf.axis); u.copy(kerf.u)
   }
   const v = new Vector3().crossVectors(axis, u), planes = []
-  const length = saw ? hit.cut.radius : bit ? hit.cut.radius * .52 :
+  const soft = hit.food && hit.food !== 'roast'
+  const length = saw ? hit.cut.radius : bit ? hit.cut.radius * (soft ? .69 : .52) :
     scale * (hammer ? .083 : pry ? .059 : .035)
-  const width = saw ? follow ? kerf.width - .0001 : .0056 : bit ? length : scale * (hammer ? .071 : pry ? .023 : .013)
-  const depth = saw ? .074 : bit ? .041 : scale * (hammer ? .068 : pry ? .033 : .015)
+  const width = saw ? follow ? kerf.width - .0001 : soft ? .0075 : .0056 : bit ? length : scale * (hammer ? .071 : pry ? .023 : .013)
+  const depth = saw ? soft ? .14 : .074 : bit ? soft ? .077 : .041 : scale * (hammer ? .068 : pry ? .033 : .015)
   // The rear of a running tool remains at its entry, clear of the open
   // tunnel. Advancing that plane with the point would re-cap the bore.
   const back = (saw || bit) ? follow ? Math.max(.018, at.dot(axis) - kerf.entry) : .028 : depth * .6

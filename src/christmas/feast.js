@@ -279,23 +279,27 @@ function berry(x, y, z, r, color) {
 
 function relish(rng) {
   const profile = [[34, 16.3], [45, 19], [59, 27], [67, 36], [73, 47], [75, 58], [73, 60]]
-  const toppings = [[], [], [], []]
+  const blobs = []
   for (let i = 0; i < 55; i++) {
     const a = i * 2.4 % turn, r = 65 * Math.sqrt(i / 55), size = 4 + 5 * rng()
     const x = r * cos(a), z = -r * sin(a), y = 69 - .13 * r - 3 * rng()
-    const blobs = toppings[floor(4 * a / turn)]
     blobs.push(berry(x, y, z, size, [0xbc0a23, 0xe71f2a, 0x990623, 0x770719][i % 4]))
     if (i % 8 === 2) blobs.push(cord([[x - 6, y, z], [x + 2, y + 5, z - 4],
       [x + 9, y - 2, z - 2]], .85, 0xfba531, 6, 4))
   }
-  return wedges([0, 11, 22, 33, 44], 6, 8, (i, j, k) => {
+  // The pool drains as a single helping; unlike fruit, it has no rigid
+  // wedges, internal walls or cut faces to keep around after the splash.
+  function sample(i, j, k) {
     const f = k / 8, [w, h] = profile[j]
     const a = i * turn / 44 + .24 * (1 - f) * sin(3 * j + k)
     const lumps = sin(a * 8 + k * 2) + sin(a * 3 - k + j)
     const y = j === 6 ? h + (1 - f) * 8 + 1.3 * f * lumps : h
     const c = !j || k === 8 ? 0x76091d : lumps > .4 ? 0xbe132c : 0x93081f
     return [[w * f * cos(a), y, -w * f * sin(a)], c]
-  }, toppings)
+  }
+  const ring = (j, k) => Array.from({ length: 44 }, (_, i) => sample(i, j, k)[0])
+  return join(grid(44, 6, (i, j) => sample(i, j, 8), true), face(ring(0, 8), 0x76091d, [0, 2]),
+    grid(44, 7, (i, k) => sample(i, 6, k + 1), true), face(ring(6, 1), 0x93081f, [0, 2]), ...blobs)
 }
 
 // Green needles fold lengthwise and grow in successive twisted pairs. Stems,
